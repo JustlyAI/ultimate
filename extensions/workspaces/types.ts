@@ -10,6 +10,7 @@ export type Workspace = {
   state: 'preparing' | 'ready' | 'failed' | 'removed'
   error?: string
   landed?: string
+  landedOpen?: { submission: string; escalated?: true }
 }
 type SubmitTimeEntryId = EntryId
 type SubmitTimeSubject = ConversationSubject
@@ -18,6 +19,7 @@ type LastOutputLine = string
 type TargetTipBeforeLanding = string
 type PushedRemoteBranch = string
 type OutputTail = string
+type StaleReferenceWarning = string
 type UnixMilliseconds = number
 
 export type QueueEntry = {
@@ -40,6 +42,7 @@ export type Landed = {
   commits: string[]
   paths: string[]
   flaky: string[]
+  refs?: StaleReferenceWarning[]
   weight?: Weight
 }
 export type Weight = { added: number; removed: number; tokens: number }
@@ -62,9 +65,11 @@ export type LanderOutcome = {
   commits?: string[]
   paths?: string[]
   flaky?: string[]
+  refs?: StaleReferenceWarning[]
   weight?: Weight
   pushed?: PushedRemoteBranch
   needsRestart?: boolean
+  restartsItself?: boolean
   reason?: string
   output?: OutputTail
   hint?: string

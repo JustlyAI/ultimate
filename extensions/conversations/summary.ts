@@ -1,4 +1,4 @@
-import { offsetEntryId } from '../../lib/ids.ts'
+import { offsetEntryId } from '../../lib/ids.shared.ts'
 import type {
   ContextView,
   ConversationId,
@@ -30,7 +30,8 @@ import type {
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { Trees } from './api.ts'
 import { summaryModel } from './summary-model.ts'
-import { isInput } from '../../lib/entries.ts'
+import { isInput } from '../../lib/entries.shared.ts'
+import { affinity, sideSession } from '../../lib/side-session.ts'
 import type { SummaryModel, SummaryModelHost } from './summary-model.ts'
 import type { SummaryRecord, SummaryStatus, SummaryDiscard } from './types.ts'
 import {
@@ -40,7 +41,8 @@ import {
   SpawnSummarized,
   ReplySummarized,
   SummaryDiscarded,
-} from './entries.ts'
+} from './entries.shared.ts'
+import { checkpointEvery } from '../../shared/checkpoint.ts'
 
 export type SummaryResult = {
   activity: string
@@ -79,7 +81,7 @@ export type SummaryState = {
 }
 export const Summaries = defineDoc<SummaryState>({
   kind: 'ultimate.conversation-summaries',
-  checkpointWhen: () => false,
+  checkpointWhen: checkpointEvery(100),
   version: 1,
   scope: 'conversation',
   history: 'latest',
@@ -181,6 +183,7 @@ export type SummaryReceipt = {
   response?: ResponseReceipt
   save?(response: ResponseReceipt): Promise<ResponseReceipt>
   maxTokens?: OutputTokensIncludingReasoning
+  session?: string
 }
 
 type OutputTokensIncludingReasoning = number
@@ -204,6 +207,7 @@ export async function askSummaryModel(
       ...(thinking === 'off' ? {} : { reasoning: thinking }),
       maxTokens: Math.min(receipt.maxTokens ?? summaryOutputBudget, model.maxTokens || Infinity),
       signal,
+      ...affinity(model, receipt.session),
     },
   )
   const persistResponseBeforeUse = async (answer: AssistantMessage) => {
@@ -229,6 +233,12 @@ export async function askSummaryModel(
   }
   const answer = await events.result()
   return response ?? (await persistResponseBeforeUse(answer))
+}
+
+function parseJsonResponse(text: string): unknown {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return JSON.parse(trimmed)
+  return JSON.parse(trimmed.slice(trimmed.indexOf('\n') + 1, -3))
 }
 
 export async function generateSummary(
@@ -268,7 +278,7 @@ export async function generateSummary(
     receipt,
   )
   if (response.stopReason !== 'stop') throw new Error('Summary request did not finish')
-  const parsed: unknown = JSON.parse(response.text)
+  const parsed: unknown = parseJsonResponse(response.text)
   if (
     mode === 'reply' &&
     (!parsed ||
@@ -686,6 +696,7 @@ export function summaryBehavior(host: SummaryHost, generate = generateSummary) {
               {
                 model,
                 response,
+                session: await sideSession(runtime, runtime.conversationId, context),
                 save: async (received) => {
                   response = await runtime.memo('response', received, context)
                   return response

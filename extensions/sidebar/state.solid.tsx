@@ -18,7 +18,6 @@ import {
   type JsonValue,
 } from '@/sdk/solid'
 import type { ConversationSummary } from '../../shared/protocol.ts'
-import { useAutomations, timerWaits } from '../automations/ui.solid.tsx'
 import { OverviewDoc } from '../conversations/refs.ts'
 import { hiddenConversationIds } from '../conversations/ui.solid.tsx'
 import { RootsDoc } from '../lineage/refs.ts'
@@ -26,15 +25,15 @@ import { MessagesDoc } from '../messages/refs.ts'
 import {
   conversationWait,
   emptyMessages,
-  useRemoteProgress,
   useUnderway,
   waitLabel,
+  WaitTimers,
 } from '../messages/ui.solid.tsx'
 import { StandingDoc } from '../subagents/refs.ts'
 import { WorkspacesDoc } from '../workspaces/refs.ts'
 import type { Workspace, WorkspaceIndex } from '../workspaces/types.ts'
-import { topLevelRows } from './listed.ts'
-import { Unlisted } from './points.ts'
+import { topLevelRows } from './listed.web.ts'
+import { Unlisted } from './points.web.ts'
 
 export type SidebarConversation = ConversationSummary & { workspace?: Workspace }
 const emptyWorkspaces: WorkspaceIndex = {
@@ -90,11 +89,11 @@ export function useSidebarData() {
   const parked = (id: ConversationId) => (parkedRuns() ?? emptyParked).has(id)
   const exclusions = useAllProvided(Unlisted, ultimateId)
   const unlisted = createMemo(() => new Set(exclusions().flatMap((set) => [...set])))
-  const timersList = useAutomations(() => 5000)
-  const timers = createMemo(() => timerWaits(timersList().data, standingIds()))
+  const timers = useProvided(WaitTimers, () => null)
   const underway = useUnderway()
   const [concludedIds] = useSidebarState<number[]>('concluded', [])
   const [seen] = useSidebarState<Record<string, number>>('seen', {})
+  const [seenSince] = useSidebarState<number | null>('seenSince', null)
   const [expanded, setExpanded] = useSidebarState<number[]>('expanded', [])
   const rootsDoc = useDocOf(() => ROOT, RootsDoc)
   const roots = createMemo(() => new Set(rootsDoc()?.roots))
@@ -155,22 +154,14 @@ export function useSidebarData() {
     busy: live,
     parked: parked(id),
   })
-  const primaryWait = createMemo(() => {
-    const id = ultimateId()
-    return id === undefined
-      ? undefined
-      : conversationWait(
-          { id, kind: 'primary', runState: row(id)?.runState, busy: underway(id) },
-          log(),
-          timers(),
-        )
-  })
-  const remote = useRemoteProgress(() => {
-    const wait = primaryWait()
-    return wait?.on === 'remote' ? wait.project : undefined
-  })
-  const labelOf = (input: Parameters<typeof conversationWait>[0]) =>
-    waitLabel(conversationWait(input, log(), timers()), ultimateId(), primaryWait(), remote())
+  const unseen = (conversation: SidebarConversation) => {
+    const at =
+      seen()[conversation.id] ?? (conversation.branchOf ? (seenSince() ?? undefined) : undefined)
+    return at !== undefined && (conversation.answerAt ?? 0) > at && conversation.id !== shownId()
+  }
+  const labelOf = (input: Parameters<typeof conversationWait>[0]) => {
+    return waitLabel(conversationWait(input, log(), timers()))
+  }
   return {
     busy,
     byConversation,
@@ -183,11 +174,8 @@ export function useSidebarData() {
     log,
     now,
     parked,
-    primaryWait,
-    remote,
     roots,
     row,
-    seen,
     setExpanded,
     shownId,
     shownTop,
@@ -197,6 +185,7 @@ export function useSidebarData() {
     topLevel,
     ultimateId,
     underway,
+    unseen,
     working,
   }
 }

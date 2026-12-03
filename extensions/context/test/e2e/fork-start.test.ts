@@ -1,8 +1,6 @@
-// A side chat is a fork that keeps its parent's prompt: its own entries carry no system prompt, so its transcript had
-// no start card. The pinned prompt, which floats over the transcript until the start card scrolls into view, then
-// stayed at the very top and covered the side chat's first rows, out of reach of the scroll. It also never gave way
-// to a start card that was there: the transcript's elements were read once, before the transcript mounted, and only
-// new entries made the pinned prompt look again.
+// The pinned prompt used to cover the first rows at the top of a fork's transcript. The start card should take over
+// when scrolled into view, even if no new entries have arrived since the transcript mounted.
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationId } from '@earendil-works/pi-durable'
@@ -37,14 +35,21 @@ it('opens a side chat at the top with its first row clear of the pinned prompt',
       )
     ).wait(context)
   await say(main, 'hello')
-  // The first turn's prompt differs from the settled one; the side chat forks after the second, at an equal prompt.
-  await say(main, 'again')
-  const opened = await post(server, '/api/extensions/side-chat/actions/open', {
-    args: { text: 'first side question' },
-    conversationId: main,
-  })
-  const side = opened.data.result.id as ConversationId
-  await say(side, 'second side question')
+  await mkdir(join(home, '.ultimate/agents'), { recursive: true })
+  await writeFile(
+    join(home, '.ultimate/agents/side-chat.md'),
+    '---\nname: side-chat\naddTools: []\nmodel: faux/faux-1\n---\n',
+  )
+  const turn = (key: string, text: string) =>
+    post(server, '/api/extensions/side-chat/actions/turn', {
+      args: { source: main, key, text },
+      conversationId: main,
+    })
+  const opened = await turn('first', 'first side question')
+  expect(opened.status).toBe(200)
+  const side = opened.data.result.conversation as ConversationId
+  await (await server.harness.conversation(side, context))!.waitForIdle(context)
+  expect((await turn('second', 'second side question')).status).toBe(200)
 
   const browser = await chromium.launch({
     executablePath: await browserBinary(),
@@ -71,4 +76,56 @@ it('opens a side chat at the top with its first row clear of the pinned prompt',
   // Past the start card the prompt pins again.
   await page.mouse.wheel(0, 600)
   await pinned.waitFor()
+})
+
+// With #520 a short fork let go of its inherited rows while it followed the end, though nothing was above the screen:
+// its inherited history went, and the transcript requested the same history page every frame.
+it('keeps a short fork of a long conversation whole, and stops paging', async () => {
+  const home = await temp('ultimate-fork-short-')
+  cleanup.push(() => removeTemp(home))
+  const server = await prebuiltServer({ userHome: home, home: join(home, 'state'), port: 0 })
+  cleanup.push(() => server.close())
+  server.host.faux!.setResponses(Array.from({ length: 130 }, () => fauxAssistantMessage('short')))
+  const { data } = await post(server, '/api/extensions/subagents/actions/standing', {
+    args: { name: 'ultimate' },
+  })
+  const main = data.result as ConversationId
+  const conversation = (await server.harness.conversation(main, context))!
+  for (let n = 0; n < 120; n++)
+    await (
+      await conversation.submit({ type: 'input', content: `turn ${n}` }, context)
+    ).wait(context)
+  await mkdir(join(home, '.ultimate/agents'), { recursive: true })
+  await writeFile(
+    join(home, '.ultimate/agents/side-chat.md'),
+    '---\nname: side-chat\naddTools: []\nmodel: faux/faux-1\n---\n',
+  )
+  const opened = await post(server, '/api/extensions/side-chat/actions/turn', {
+    args: { source: main, key: 'first', text: 'first side question' },
+    conversationId: main,
+  })
+  const side = opened.data.result.conversation as ConversationId
+  await (await server.harness.conversation(side, context))!.waitForIdle(context)
+
+  const browser = await chromium.launch({
+    executablePath: await browserBinary(),
+    headless: true,
+    env: { ...process.env, TMPDIR: undefined },
+  })
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  let pages = 0
+  page.on('request', (request) => {
+    if (request.url().includes('/history?')) pages++
+  })
+  await page.goto(`${server.url}/?conversation=${side}`)
+  const transcript = page.locator('[data-ui="transcript"]')
+  await transcript.getByText('first side question').waitFor()
+  const inherited = transcript.getByText('inherited history')
+  await inherited.waitFor()
+  const settled = pages
+  for (let frame = 0; frame < 30; frame++)
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+  expect(pages).toBe(settled)
+  expect(await inherited.count()).toBe(1)
 })

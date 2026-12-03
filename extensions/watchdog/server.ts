@@ -1,5 +1,5 @@
 import { connect } from 'node:net'
-import { parseEntryId, offsetEntryId } from '../../lib/ids.ts'
+import { parseEntryId, parseTaskId, offsetEntryId } from '../../lib/ids.shared.ts'
 import type {
   ConversationId,
   Cursor,
@@ -24,12 +24,13 @@ import type { ExtensionHost } from '../../server/extensions.ts'
 import { rateLimited } from '../../lib/rate-limit.ts'
 import { Messages } from '../messages/api.ts'
 import type { Message } from '../messages/api.ts'
-import { ChildFailures, Standing, SubagentsApi } from '../subagents/api.ts'
+import { ChildFailures, Standing } from '../subagents/api.ts'
 import { Roots, Tally } from '../lineage/api.ts'
 import { WatchdogApi } from './api.ts'
 import type { ReportedFailure } from './api.ts'
 import type { Failure } from './refs.ts'
-import { FailureEntry, OfflineEntry, StandingFailureEntry } from './entries.ts'
+import { FailureEntry, OfflineEntry, StandingFailureEntry } from './entries.shared.ts'
+import { checkpointEvery } from '../../shared/checkpoint.ts'
 
 async function isTally(tx: Tx, id: ConversationId) {
   if (!(await tx.doc(Roots, ROOT_CONVERSATION_ID)).roots.includes(id)) return false
@@ -92,17 +93,17 @@ const Reported = defineDoc<{ failures: ReportedFailure[] }>({
   scope: 'conversation',
   history: 'latest',
   fork: 'initial',
-  checkpointWhen: () => false,
+  checkpointWhen: checkpointEvery(100),
   initial: () => ({ failures: [] }),
 })
 
-const Receipts = defineDoc<{ highWater?: number; tasks: Record<string, true> }>({
+const Receipts = defineDoc<ReceiptsDocState>({
   kind: 'watchdog.receipts',
   version: 1,
   scope: 'conversation',
   history: 'latest',
   fork: 'initial',
-  checkpointWhen: () => false,
+  checkpointWhen: checkpointEvery(100),
   initial: () => ({ tasks: {} }),
 })
 const terminal = { status: 'terminal', outcome: { status: 'completed', result: null } } as const
@@ -174,6 +175,12 @@ export function diagnose(error: string, assistant?: AssistantMessage) {
       hint: `${missing[1] ?? missing[2]} has no login here. Log in again (⌘K → Log in to a provider), or message the conversation: its next run switches to a model that has one`,
       temporary: false,
     }
+  // Pi upstream: @earendil-works/pi-claude-code@0.1.0 src/claude-cli.ts (patched) names a failed replay rewrite.
+  if (error.startsWith('Claude Code request rewrite failed: '))
+    return {
+      hint: 'This history does not map onto Claude Code’s request, so every retry fails the same way; switch this conversation to another model or hand its work to a fresh branch, and report the mismatch',
+      temporary: false,
+    }
   const provider = /OAuth refresh failed for ([\w-]+)/i.exec(error)?.[1] ?? assistant?.provider
   if (/OAuth refresh failed|invalid_grant/i.test(error))
     return {
@@ -188,10 +195,25 @@ export function diagnose(error: string, assistant?: AssistantMessage) {
   }
 }
 
-async function retriesBefore(tx: Tx, recipient: ConversationId, runInputs: SubmissionRecord[]) {
+const STALL = /^Model stream stalled: (\S+) (.+) for (\d+) s/
+
+function repeatedStall(error: string, previous?: string) {
+  const stall = STALL.exec(error)
+  if (!stall || error !== previous) return undefined
+  return {
+    hint: `${stall[1]} stalled twice in a row (${stall[2]} for ${stall[3]} s), so the watchdog stopped continuing it. This is a provider stall, not a login problem: switch this conversation to another model, or resume it with a message once ${stall[1]} answers again`,
+    temporary: false,
+  }
+}
+
+async function continuedFrom(
+  tx: Tx,
+  recipient: ConversationId,
+  runInputs: SubmissionRecord[],
+): Promise<{ retries: number; previous?: string }> {
   const continued = runInputs.map(continuedFailure).find((id) => id !== undefined)
-  if (continued === undefined) return 0
-  if (!Number.isInteger(continued)) return 1
+  if (continued === undefined) return { retries: 0 }
+  if (!Number.isInteger(continued)) return { retries: 1 }
   let cursor: Cursor | undefined
   do {
     const page = await tx.scanTasks(
@@ -202,21 +224,49 @@ async function retriesBefore(tx: Tx, recipient: ConversationId, runInputs: Submi
     const previous = page.items.find(
       (task) => (task.input as { failedTask?: number }).failedTask === continued,
     )
-    if (previous) return retriesOf(previous.input as { retried: boolean; retries?: number }) + 1
+    if (previous) {
+      const input = previous.input as WatchdogInput
+      return { retries: retriesOf(input) + 1, previous: input.error }
+    }
     cursor = page.next
   } while (cursor)
   const continuationOfAnUnknownFailureReportsRatherThanLoops = RETRY_DELAYS_MS.length
-  return continuationOfAnUnknownFailureReportsRatherThanLoops
+  return { retries: continuationOfAnUnknownFailureReportsRatherThanLoops }
 }
 
 type Generation = TaskRecord<JsonValue, JsonValue, JsonValue>
 const sharedOrderTaskEntryBoundary = (id: Generation['id']) => parseEntryId(Number(id))
 
-function advanceCompletedPrefixWatermark(receipts: { highWater?: number }, tasks: Generation[]) {
+type ReceiptsDocState = {
+  highWater?: number
+  tasks: Record<string, true>
+  pending?: Record<string, true>
+}
+
+function pruneReceipts(receipts: ReceiptsDocState) {
+  if (receipts.highWater === undefined) return
+  for (const id of Object.keys(receipts.tasks))
+    if (Number(id) <= receipts.highWater) delete receipts.tasks[id]
+}
+
+const handled = (receipts: ReceiptsDocState, id: Generation['id']) =>
+  receipts.tasks[String(id)] ||
+  (id <= (receipts.highWater ?? Infinity) && !receipts.pending?.[String(id)])
+
+function markHandled(receipts: ReceiptsDocState, id: Generation['id']) {
+  receipts.tasks[String(id)] = true
+  if (receipts.pending) delete receipts.pending[String(id)]
+}
+
+function advanceWatermark(receipts: ReceiptsDocState, tasks: readonly Generation[]) {
   for (const task of tasks) {
-    if (task.state.status !== 'terminal') break
     receipts.highWater = task.id
+    if (task.state.status !== 'terminal' && !receipts.tasks[String(task.id)]) {
+      receipts.pending ??= {}
+      receipts.pending[String(task.id)] = true
+    }
   }
+  pruneReceipts(receipts)
 }
 
 async function details(tx: Tx, metadata: ExtensionHost['metadata'], task: Generation) {
@@ -278,7 +328,6 @@ const backoff = (input: WatchdogInput) =>
   input.temporary && retriesOf(input) < RETRY_DELAYS_MS.length ? 'wait' : 'report'
 
 export default function watchdog(host: ExtensionHost) {
-  const subagents = host.need(SubagentsApi)
   const Watchdog = defineTask<
     WatchdogInput,
     | { phase: 'probe'; waiting?: true }
@@ -408,7 +457,6 @@ export default function watchdog(host: ExtensionHost) {
           })
           reported.failures.sort((a, b) => b.at - a.at)
           reported.failures.splice(FAILURE_LIMIT)
-          await subagents.giveUp(tx, recipient, conversation)
           return terminal
         }, ctx)
       },
@@ -420,8 +468,8 @@ export default function watchdog(host: ExtensionHost) {
   async function detectFaultedDelivery(task: TaskRecord<JsonValue, JsonValue, JsonValue>) {
     await host.harness().commit(async (tx) => {
       const receipts = await tx.doc(Receipts, ROOT_CONVERSATION_ID)
-      if (task.id <= (receipts.highWater ?? Infinity) || receipts.tasks[String(task.id)]) return
-      receipts.tasks[String(task.id)] = true
+      if (handled(receipts, task.id)) return
+      markHandled(receipts, task.id)
       if (task.state.status !== 'terminal' || task.state.outcome.status !== 'faulted') return
       const { message } = task.input as { message: Message }
       const ultimate = (await tx.doc(Standing, ROOT_CONVERSATION_ID)).ultimate
@@ -475,7 +523,7 @@ export default function watchdog(host: ExtensionHost) {
     }
     await host.harness().commit(async (tx) => {
       const receipts = await tx.doc(Receipts, ROOT_CONVERSATION_ID)
-      if (task.id <= (receipts.highWater ?? Infinity) || receipts.tasks[String(task.id)]) return
+      if (handled(receipts, task.id)) return
       const info = await details(tx, host.metadata, task)
       const runInputs = submissions.filter(
         (input) =>
@@ -483,13 +531,17 @@ export default function watchdog(host: ExtensionHost) {
           input.entry !== undefined &&
           (inputs !== undefined || (input.entry > info.lower && input.entry <= info.upper)),
       )
-      receipts.tasks[String(task.id)] = true
+      markHandled(receipts, task.id)
       const messages = (await tx.doc(Messages, ROOT_CONVERSATION_ID)).messages
       if (
         runInputs.some((input) => {
           const match = /^board:(\d+)$/.exec(input.requestId ?? '')
           return (
-            match && messages.some((message) => message.id === Number(match[1]) && message.reply)
+            match &&
+            messages.some(
+              (message) =>
+                message.id === Number(match[1]) && message.reply && message.from !== 'user',
+            )
           )
         })
       )
@@ -502,8 +554,8 @@ export default function watchdog(host: ExtensionHost) {
         throw new Error('Watchdog needs @ultimate to report a failed run')
       if (task.state.status !== 'terminal' || task.state.outcome.status !== 'failed') return
       const error = task.state.outcome.error.message
-      const { hint, temporary } = diagnose(error, info.assistant)
-      const retries = await retriesBefore(tx, recipient, runInputs)
+      const { retries, previous } = await continuedFrom(tx, recipient, runInputs)
+      const { hint, temporary } = repeatedStall(error, previous) ?? diagnose(error, info.assistant)
       const endpoint =
         hint || !info.assistant
           ? undefined
@@ -585,40 +637,43 @@ export default function watchdog(host: ExtensionHost) {
       unsubscribe()
       await recovery
     })
-    const tasks = await host.harness().commit(async (tx) => {
+    const { scanned, rechecked } = await host.harness().commit(async (tx) => {
       const receipts = await tx.doc(Receipts, ROOT_CONVERSATION_ID)
       if (receipts.highWater === undefined) {
-        let newest = 0
-        let oldestUnfinishedTaskId = Infinity
+        receipts.highWater = 0
         let cursor: Cursor | undefined
         do {
           const page = await tx.scanTasks({}, 500, cursor)
-          for (const task of page.items) {
-            newest = task.id
-            if (task.state.status !== 'terminal')
-              oldestUnfinishedTaskId = Math.min(oldestUnfinishedTaskId, task.id)
-            const failurePredatesWatchdogInstallation = reportable(task)
-            if (failurePredatesWatchdogInstallation) receipts.tasks[String(task.id)] = true
-          }
+          advanceWatermark(receipts, page.items)
           cursor = page.next
         } while (cursor)
-        receipts.highWater =
-          oldestUnfinishedTaskId === Infinity ? newest : oldestUnfinishedTaskId - 1
-        return []
+        return { scanned: [], rechecked: [] }
       }
-      const all = []
+      const found: Generation[] = []
       let cursor: Cursor | undefined
       do {
         const page = await tx.scanTasks({ order: 'descending' }, 500, cursor)
-        all.push(...page.items.filter((task) => task.id > receipts.highWater!))
+        found.push(...page.items.filter((task) => task.id > receipts.highWater!))
         cursor = (page.items.at(-1)?.id ?? 0) > receipts.highWater ? page.next : undefined
       } while (cursor)
-      return all.toReversed()
+      const due: Generation[] = []
+      for (const id of Object.keys(receipts.pending ?? {})) {
+        const task = await tx.task(parseTaskId(Number(id)))
+        if (task !== undefined && reportable(task)) due.push(task)
+      }
+      return { scanned: found.toReversed(), rechecked: due }
     }, context)
-    for (const task of tasks) await detect(task)
+    for (const task of [...scanned, ...rechecked]) await detect(task)
     await host.harness().commit(async (tx) => {
       const receipts = await tx.doc(Receipts, ROOT_CONVERSATION_ID)
-      advanceCompletedPrefixWatermark(receipts, tasks)
+      advanceWatermark(receipts, scanned)
+      const pending = receipts.pending
+      if (!pending) return
+      for (const id of Object.keys(pending)) {
+        const task = await tx.task(parseTaskId(Number(id)))
+        if (task === undefined || (task.state.status === 'terminal' && !reportable(task)))
+          delete pending[id]
+      }
     }, context)
   })
   return defineExtension({

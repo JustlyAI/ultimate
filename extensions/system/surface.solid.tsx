@@ -12,7 +12,7 @@ import {
   ErrorCard,
   Header,
   StatusLine,
-  useAllProvided,
+  useAllProvidedEntries,
   useProvided,
   ParkedRuns,
   ROOT,
@@ -28,22 +28,21 @@ import {
   useSurface,
   useUiState,
 } from '@/sdk/solid'
-import { useAutomations, timerWaits } from '../automations/ui.solid.tsx'
 import { useOverview } from '../conversations/ui.solid.tsx'
 import { MessagesDoc } from '../messages/refs.ts'
 import {
   conversationState,
   conversationWait,
   emptyMessages,
-  useRemoteProgress,
   useUnderway,
   waitLabel,
+  WaitTimers,
 } from '../messages/ui.solid.tsx'
 import { StandingDoc } from '../subagents/refs.ts'
 import { LaneTree } from './hierarchy.solid.tsx'
 import { Axis, laneState } from './lanes.solid.tsx'
-import { windows } from './layout.ts'
-import type { WindowName } from './layout.ts'
+import { windows } from './layout.web.ts'
+import type { WindowName } from './layout.web.ts'
 import { LanesAction } from './refs.ts'
 import type { Lane, LaneLink } from './refs.ts'
 import { Stream } from './stream.solid.tsx'
@@ -66,23 +65,8 @@ function useStates() {
   const summaries = createMemo(() => new Map(conversations().map((item) => [item.id, item])))
   const standing = useDocOf(() => ROOT, StandingDoc)
   const primary = () => standing()?.ultimate
-  const automations = useAutomations(() => 5000)
-  const timers = createMemo(() => timerWaits(automations().data, standing()))
+  const timers = useProvided(WaitTimers, () => null)
   const underway = useUnderway()
-  const primaryWait = createMemo(() => {
-    const id = primary()
-    if (id !== undefined)
-      return conversationWait(
-        { id, kind: 'primary', runState: overview()[id]?.runState, busy: underway(id) },
-        log(),
-        timers(),
-      )
-    return undefined
-  })
-  const remote = useRemoteProgress(() => {
-    const wait = primaryWait()
-    return wait?.on === 'remote' ? wait.project : undefined
-  })
   return (lane: Lane) => {
     const id = lane.conversation
     const own = summaries().get(id)
@@ -104,12 +88,7 @@ function useStates() {
         conversationState(facts, log(), timers()),
         overview()[id] !== undefined,
       ),
-      label: waitLabel(
-        conversationWait(facts, log(), timers()),
-        primary(),
-        primaryWait(),
-        remote(),
-      ),
+      label: waitLabel(conversationWait(facts, log(), timers())),
     }
   }
 }
@@ -117,15 +96,11 @@ function useStates() {
 type LanesResult = { now: string; lanes: Lane[]; links: LaneLink[]; more?: number }
 
 function useLanes(currentRange: () => number, isLive: () => boolean) {
-  const read = useAction(
-    LanesAction,
-    {
-      get windowMs() {
-        return currentRange()
-      },
-    },
-    { conversation: ROOT, onError: keepLast, every: () => (isLive() ? 2000 : undefined) },
-  )
+  const read = useAction(LanesAction, () => ({ windowMs: currentRange() }), {
+    conversation: ROOT,
+    onError: keepLast,
+    every: () => (isLive() ? 2000 : undefined),
+  })
   return createMemo<{ range: number; data?: LanesResult; error?: unknown }>((previous) => {
     const range = currentRange()
     const data = read.data() ?? (previous?.range === range ? previous.data : undefined)
@@ -160,8 +135,16 @@ function SystemHeading(props: { tabs: { id: string; title: string }[] }) {
 
 export function System() {
   const [tab, setTab] = useUiState<string>(SYSTEM_TAB_KEY, 'agents')
-  const provided = useAllProvided(SystemTab, () => null)
-  const tabs = createMemo(() => provided().filter((item) => item !== undefined))
+  const provided = useAllProvidedEntries(SystemTab, () => null)
+  const tabs = createMemo(() => {
+    const all = provided().flatMap(({ value, extension, version }) =>
+      value ? [{ ...value, extension, version }] : [],
+    )
+    const replaced = (item: (typeof all)[number]) =>
+      item.extension === 'system' &&
+      all.some((other) => other.id === item.id && other.extension !== 'system')
+    return all.filter((item) => !replaced(item))
+  })
   const open = createMemo(() => tabs().find((item) => item.id === tab()))
   const panelClass = 'flex min-h-0 flex-1 flex-col overflow-hidden'
   return (
@@ -178,7 +161,7 @@ export function System() {
         {(item) => (
           <TabsPanel class={panelClass} value={item().id}>
             <Contribution
-              item={{ extension: 'system', version: 0, component: item().component }}
+              item={item()}
               props={{}}
               fallback={(extension, error) => (
                 <ErrorCard error={errorMessage(error)} extension={extension} />

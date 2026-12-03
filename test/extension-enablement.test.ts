@@ -2,7 +2,7 @@ import { removeTemp } from './helpers.ts'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { fauxServer, sourceCopy, temp, until, attach } from './helpers.ts'
+import { attach, fauxServer, notices, sourceCopy, temp, until } from './helpers.ts'
 import { context } from '../server/harness.ts'
 import { compareExtensions, discoverExtensions } from '../lib/discovery.ts'
 import { defaultOff } from '../shared/extension-api.ts'
@@ -293,26 +293,17 @@ it('layers settings live, installs and uninstalls tools and web facets, and noti
         .installed()
         .some((entry) => entry.name === 'info' || entry.name === 'local'),
     ).toBe(false)
-    await until(() =>
-      connection.events.some(
-        (entry) =>
-          entry.name === 'notice' &&
-          JSON.stringify(entry.data).includes('Unknown extension: unknown'),
-      ),
-    )
+    const unknown = async () =>
+      (await notices(server)).filter((notice) => notice.message === 'Unknown extension: unknown')
+    await until(async () => (await unknown()).length > 0)
     await writeFile(join(folder, 'README.md'), 'Local extension.')
     await until(
       () =>
         server.extensions.info().find((entry) => entry.name === 'local')?.readme ===
         'Local extension.',
     )
-    expect(
-      connection.events.filter(
-        (entry) =>
-          entry.name === 'notice' &&
-          JSON.stringify(entry.data).includes('Unknown extension: unknown'),
-      ),
-    ).toHaveLength(1)
+    expect(await unknown()).toHaveLength(1)
+    expect(connection.events.some((entry) => entry.name === 'notice')).toBe(false)
   } finally {
     await connection.close()
   }
@@ -351,16 +342,14 @@ it('retains valid enablement through invalid edits and delivers startup diagnost
       server.vite.watcher.emit('change', settings)
       await until(() => server.system.current().extensionDiagnostics.length === 1)
     }
-    const notices = () =>
-      connection.events.filter(
-        (event) =>
-          event.name === 'notice' &&
-          JSON.stringify(event.data).includes('Unknown extension: unknown-startup'),
+    const unknown = async () =>
+      (await notices(server)).filter(
+        (notice) => notice.message === 'Unknown extension: unknown-startup',
       ).length
-    const before = notices()
+    const before = await unknown()
     await writeFile(settings, JSON.stringify({ ...valid, unrelated: 'ignored' }, null, 2))
     server.vite.watcher.emit('change', settings)
-    await until(() => notices() > before)
+    await until(async () => (await unknown()) > before)
     expect(server.host.build().id).toBe(build)
     await writeFile(settings, JSON.stringify({ extensions: { disable: ['plan'] } }))
     server.vite.watcher.emit('change', settings)
@@ -433,6 +422,54 @@ it('keeps a user or project replacement of a core built-in core, over extensions
   ])
   expect(find('subagents')).toMatchObject({ source: 'user', core: true, enabled: true })
   expect(find('lineage')).toMatchObject({ source: 'project', core: true, enabled: true })
+})
+
+it('keeps side-chat off with a diagnostic while dictation, which it requires, is off', async () => {
+  const { server } = await fixture(
+    JSON.stringify({ extensions: { enable: ['side-chat'], disable: ['dictation'] } }),
+  )
+  const info = (name: string) => server.extensions.info().find((entry) => entry.name === name)
+  expect(info('side-chat')).toMatchObject({
+    enabled: false,
+    requires: ['dictation', 'read-aloud', 'page-agent'],
+  })
+  expect(info('read-aloud')).toMatchObject({ enabled: true })
+  expect(server.system.current().extensionDiagnostics).toEqual([
+    'side-chat stays off: it requires dictation, which is off',
+  ])
+})
+
+it('keeps a chain of user extensions off behind a disabled requirement, and refuses a declaration it cannot read', async () => {
+  const home = await temp()
+  homes.push(home)
+  const projectRoot = join(home, 'project')
+  await mkdir(projectRoot)
+  await mkdir(join(home, '.ultimate'), { recursive: true })
+  await writeFile(
+    join(home, '.ultimate/settings.json'),
+    JSON.stringify({ extensions: { disable: ['chain-base'] } }),
+  )
+  const apis = {
+    'chain-base': '',
+    'chain-middle': 'export const requires: string[] = ["chain-base"]\n',
+    'chain-top': "export const requires = ['chain-middle'] as const\n",
+    'chain-unread': 'export const requires = names\n',
+    'chain-aliased': "const names = ['chain-base']\nexport { names as requires }\n",
+  }
+  for (const [name, api] of Object.entries(apis)) {
+    await mkdir(join(home, '.ultimate/extensions', name), { recursive: true })
+    await writeFile(join(home, '.ultimate/extensions', name, 'api.ts'), api)
+  }
+  const discovered = await discoverExtensions(resolve('.'), projectRoot, home)
+  const find = (name: string) => discovered.find((entry) => entry.name === name)
+  expect(find('chain-middle')).toMatchObject({ enabled: false, missing: ['chain-base'] })
+  expect(find('chain-top')).toMatchObject({ enabled: false, missing: ['chain-middle'] })
+  expect(find('chain-unread')?.error).toContain(
+    'export const requires must be an array of extension names as string literals',
+  )
+  expect(find('chain-aliased')?.error).toContain(
+    'declare requires as `export const requires = [...]`',
+  )
 })
 
 it('enables every built-in by default except the default-off ones', async () => {

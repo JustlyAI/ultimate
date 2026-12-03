@@ -7,12 +7,11 @@ import {
 import { defineExtension, section } from '@earendil-works/pi-durable'
 import type { ConversationId, JsonObject, Tx } from '@earendil-works/pi-durable'
 import { expect, it } from 'vitest'
-import type { ExtensionHost } from '../../../server/extensions.ts'
 import planExtension, { Plan, Progress, TaskIndex } from '../server.ts'
 import type { PlanService } from '../api.ts'
 import { context, prepareHarness } from '../../../server/harness.ts'
 import { Metadata } from '../../../server/metadata.ts'
-import { temp, removeTemp } from '../../../test/helpers.ts'
+import { temp, removeTemp, createTestExtensionHost } from '../../../test/helpers.ts'
 
 it('shares the root ledger read-only with descendants, saves verdicts, and replays nested calls separately', async () => {
   const directory = await temp('ultimate-plan-')
@@ -22,12 +21,14 @@ it('shares the root ledger read-only with descendants, saves verdicts, and repla
     home: join(directory, 'home'),
     faux: fauxProvider(),
   })
-  const plan = planExtension({
-    react: () => {},
-    implement: () => {},
-    metadata: Metadata,
-    onOpen: () => {},
-  } as unknown as ExtensionHost)
+  const plan = planExtension(
+    createTestExtensionHost({
+      react: () => {},
+      implement: () => {},
+      metadata: Metadata,
+      onOpen: () => {},
+    }),
+  )
   const tool = plan.tools![0]
   const replayResults: unknown[][] = []
   let childId: ConversationId
@@ -131,7 +132,7 @@ it('shares the root ledger read-only with descendants, saves verdicts, and repla
     await call({
       action: 'create',
       title: 'Ship ledger',
-      body: '## Request\nDurable plans',
+      body: '## Request\nDurable plans\n## Acceptance criteria\n1. Plans survive a restart',
     })
     await call({
       action: 'add',
@@ -254,7 +255,7 @@ it('shares the root ledger read-only with descendants, saves verdicts, and repla
   }
 })
 
-it('indexes linked children with their task and renames them after it', async () => {
+async function taskIndexFixture() {
   const directory = await temp('ultimate-plan-index-')
   const prepared = await prepareHarness({
     ultimateRoot: directory,
@@ -265,13 +266,15 @@ it('indexes linked children with their task and renames them after it', async ()
   let opened!: Awaited<ReturnType<typeof prepared.open>>
   const openers: (() => Promise<void>)[] = []
   prepared.registry.install(
-    planExtension({
-      react: () => {},
-      implement: () => {},
-      metadata: Metadata,
-      harness: () => opened.harness,
-      onOpen: (callback: () => Promise<void>) => openers.push(callback),
-    } as unknown as ExtensionHost),
+    planExtension(
+      createTestExtensionHost({
+        react: () => {},
+        implement: () => {},
+        metadata: Metadata,
+        harness: () => opened.harness,
+        onOpen: (callback: () => Promise<void>) => openers.push(callback),
+      }),
+    ),
   )
   const open = async () => {
     opened = await prepared.open()
@@ -295,6 +298,15 @@ it('indexes linked children with their task and renames them after it', async ()
     (await opened.harness.snapshot(TaskIndex, opened.root.id, context))?.children
   const title = async (id: ConversationId) =>
     (await opened.harness.snapshot(Metadata, id, context))?.title
+  const close = async () => {
+    await opened.close()
+    await removeTemp(directory)
+  }
+  return { opened, call, index, title, close }
+}
+
+it('indexes linked children with their task and renames them after it', async () => {
+  const { opened, call, index, title, close } = await taskIndexFixture()
   try {
     const [first, second] = await opened.harness.commit(
       async (tx) => [
@@ -303,7 +315,7 @@ it('indexes linked children with their task and renames them after it', async ()
       ],
       context,
     )
-    await call({ action: 'create', title: 'Index', body: 'Body' })
+    await call({ action: 'create', title: 'Index', body: 'Acceptance criteria:\n1. A' })
     await call({
       action: 'add',
       epic: 'E1',
@@ -346,8 +358,31 @@ it('indexes linked children with their task and renames them after it', async ()
     expect(Object.keys((await index())!)).toEqual([String(second)])
     expect(await title(second)).toBe('Build it well')
   } finally {
-    await opened.close()
-    await removeTemp(directory)
+    await close()
+  }
+})
+
+it('moves a worker back to an earlier task when relinked', async () => {
+  const { opened, call, index, title, close } = await taskIndexFixture()
+  try {
+    const worker = await opened.harness.commit(
+      async (tx) => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id,
+      context,
+    )
+    await call({ action: 'create', title: 'Export', body: 'Acceptance criteria:\n1. Exported' })
+    for (const name of ['Fix export', 'Verify export'])
+      await call({ action: 'add', epic: 'E1', title: name, role: 'worker', description: name })
+    await call({ action: 'update', key: 'E1.2', child: worker })
+    expect((await index())?.[worker]?.key).toBe('E1.2')
+
+    await call({ action: 'update', key: 'E1.1', child: worker })
+    const tasks = (await opened.harness.snapshot(Plan, opened.root.id, context))!.epics.E1.tasks
+    expect(tasks['E1.1'].child).toBe(worker)
+    expect((await index())?.[worker]).toMatchObject({ key: 'E1.1', title: 'Fix export' })
+    expect(tasks['E1.2'].child).toBeUndefined()
+    expect(await title(worker)).toBe('Fix export')
+  } finally {
+    await close()
   }
 })
 
@@ -366,17 +401,19 @@ it('confirms criteria with met, raises estimates only upward, drops changed crit
     event: { data: { conversationId: ConversationId; sha: string; submission: string } },
   ) => Promise<void>
   prepared.registry.install(
-    planExtension({
-      react: (_name: string, _tokens: unknown, handler: typeof landed) => {
-        landed = handler
-      },
-      implement: (_api: unknown, value: PlanService) => {
-        service = value
-      },
-      metadata: Metadata,
-      harness: () => opened.harness,
-      onOpen: () => {},
-    } as unknown as ExtensionHost),
+    planExtension(
+      createTestExtensionHost({
+        react: (_name: string, _tokens: unknown, handler: unknown) => {
+          landed = handler as typeof landed
+        },
+        implement: (_api: unknown, value: PlanService) => {
+          service = value
+        },
+        metadata: Metadata,
+        harness: () => opened.harness,
+        onOpen: () => {},
+      }),
+    ),
   )
   opened = await prepared.open()
   const failed: string[] = []
@@ -406,6 +443,10 @@ it('confirms criteria with met, raises estimates only upward, drops changed crit
   try {
     expect(await service.openCriteria(id, context)).toBeUndefined()
     expect(await opened.harness.snapshot(Plan, id, context)).toBeUndefined()
+    // Coordinators wrote "Acceptance:" and only found out when `met` said the epic had 0 criteria.
+    await call({ action: 'create', title: 'Criteria', body: 'Request: r\nAcceptance:\n1. A' })
+    expect(failed.pop()).toContain('under a line "Acceptance criteria:"')
+    expect(await opened.harness.snapshot(Plan, id, context)).toBeUndefined()
     await call({ action: 'create', title: 'Criteria', body: body(['A', 'B', 'C']) })
     expect(await service.openCriteria(id, context)).toEqual({
       epic: 'E1',
@@ -418,6 +459,8 @@ it('confirms criteria with met, raises estimates only upward, drops changed crit
     })
     expect(await opened.harness.snapshot(Progress, id, context)).toBeUndefined()
 
+    await call({ action: 'update', key: 'E1', body: 'Request: r\nAcceptance:\n1. A' })
+    expect(failed.pop()).toContain('under a line "Acceptance criteria:"')
     await call({ action: 'update', key: 'E1', met: [4] })
     expect(failed.pop()).toContain('E1 has 3 acceptance criteria, not 4')
     await call({ action: 'update', key: 'E1', met: [3, 1, 1] })
@@ -481,9 +524,9 @@ it('confirms criteria with met, raises estimates only upward, drops changed crit
   }
 })
 
-// Pi removes and re-adds every section when one would land out of order, sending the whole system prompt again (40 times
-// in two days, #558178); the plan keeps an empty slot instead (#573861).
-it('patches only the plan section, in its declared place, when it appears, leaves and returns', async () => {
+// pi-ai's Google provider folds every pi.system patch back into systemInstruction, wiping Gemini's prefix cache; the plan
+// rides in a beforeInput note instead.
+it('keeps the system prompt unchanged across plan changes and places the open plan as a note', async () => {
   const directory = await temp('ultimate-plan-prompt-')
   const prepared = await prepareHarness({
     ultimateRoot: directory,
@@ -491,18 +534,26 @@ it('patches only the plan section, in its declared place, when it appears, leave
     home: join(directory, 'home'),
     faux: fauxProvider(),
   })
+  let opened!: Awaited<ReturnType<typeof prepared.open>>
   prepared.registry.install(
-    planExtension({
-      react: () => {},
-      implement: () => {},
-      metadata: Metadata,
-      onOpen: () => {},
-    } as unknown as ExtensionHost),
+    planExtension(
+      createTestExtensionHost({
+        react: () => {},
+        implement: () => {},
+        metadata: Metadata,
+        harness: () => opened.harness,
+        onOpen: () => {},
+      }),
+    ),
   )
   prepared.registry.install(
     defineExtension({ name: 'tail', sections: [section('tail', async () => 'Always here.')] }),
   )
-  const opened = await prepared.open()
+  opened = await prepared.open()
+  const notes = async () =>
+    (await opened.root.context(context)).entries.flatMap((entry) =>
+      entry.kind === 'plan.note' ? [entry.model?.[0]?.content] : [],
+    )
   const call = async (args: JsonObject) => {
     prepared.faux!.setResponses([
       fauxAssistantMessage([fauxToolCall('plan', args)], { stopReason: 'toolUse' }),
@@ -514,17 +565,37 @@ it('patches only the plan section, in its declared place, when it appears, leave
     await opened.harness.waitForIdle(context)
   }
   try {
-    await call({ action: 'create', title: 'One', body: 'Body' })
+    await call({ action: 'create', title: 'One', body: 'Acceptance criteria:\n1. A' })
+    expect(await notes()).toEqual([])
+    await call({
+      action: 'add',
+      epic: 'E1',
+      title: 'Task',
+      role: 'worker',
+      description: 'Do it',
+    })
+    expect(await notes()).toEqual(['<plan>\nE1 planning One\n</plan>'])
     await call({ action: 'update', key: 'E1', status: 'done' })
-    await call({ action: 'create', title: 'Two', body: 'Body' })
-    const patches = (await opened.root.context(context)).messages.flatMap((message) =>
+    expect(await notes()).toHaveLength(2)
+    await call({ action: 'create', title: 'Two', body: 'Acceptance criteria:\n1. A' })
+    expect(await notes()).toHaveLength(2)
+    await call({ action: 'show' })
+    const transcript = await opened.root.context(context)
+    const placed = await notes()
+    expect(placed).toHaveLength(3)
+    await call({ action: 'show' })
+    expect(await notes()).toHaveLength(3)
+    expect(placed.at(-1)).toBe('<plan>\nE2 planning Two\n</plan>')
+    expect(placed[1]).toBe('<plan>\nE1 planning One\nE1.1 backlog Task\n</plan>')
+    expect(
+      transcript.messages.filter(
+        (message) => message.role === 'user' && message.content === placed[2],
+      ),
+    ).toHaveLength(1)
+    const patches = transcript.messages.flatMap((message) =>
       message.role === 'system' && message.sections !== undefined ? [message.sections] : [],
     )
-    const [baseline, ...later] = patches
-    expect(baseline).toEqual({ plan: '', tail: '<tail>\nAlways here.\n</tail>' })
-    expect(later.map((patch) => patch.plan === '')).toEqual([false, true, false])
-    for (const patch of later) expect(Object.keys(patch)).toEqual(['plan'])
-    expect(later.at(-1)!.plan).toMatch(/^<plan>\nE2 planning Two\n<\/plan>$/)
+    expect(patches).toEqual([{ tail: '<tail>\nAlways here.\n</tail>' }])
   } finally {
     await opened.close()
     await removeTemp(directory)

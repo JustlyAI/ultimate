@@ -21,7 +21,12 @@ const questions: JsonValue[] = [
     kind: 'choice',
     ref: '1',
     options: [
-      { label: 'one-line intent plus breadcrumb', key: 'a', recommended: true },
+      {
+        label: 'one-line intent plus breadcrumb',
+        key: 'a',
+        recommended: true,
+        preview: '[Docs](https://example.com) and [Section](#section)',
+      },
       { label: 'drop them, rely on abstracts', key: 'b' },
       { label: 'leave as is', key: 'c' },
     ],
@@ -65,12 +70,9 @@ async function openCard() {
     server.host.faux!.appendResponses([route])
     const last = transcript.messages.at(-1)!
     return last.role === 'user' && last.content === 'ask'
-      ? fauxAssistantMessage(
-          [fauxToolCall('message', { to: 'user', text: 'The preview is ready.', questions })],
-          {
-            stopReason: 'toolUse',
-          },
-        )
+      ? fauxAssistantMessage([fauxToolCall('ask', { text: 'The preview is ready.', questions })], {
+          stopReason: 'toolUse',
+        })
       : fauxAssistantMessage('Noted.')
   }
   server.host.faux!.setResponses([route])
@@ -92,7 +94,10 @@ async function openCard() {
     env: { ...process.env, TMPDIR: undefined },
   })
   cleanup.push(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+    serviceWorkers: 'block',
+  })
   await page.goto(`${server.url}/?conversation=${ultimate}`)
   const card = page.locator(`[data-questions-card="message:${asked.id}"]`)
   await card.locator('fieldset').nth(2).waitFor()
@@ -143,7 +148,7 @@ it('answers a decisions card with letters, arrows and Enter', async () => {
     exact: true,
   })
   await send.waitFor()
-  expect(await card.locator('textarea[data-note]').inputValue()).toBe(
+  expect(await card.locator('[data-note-box] textarea').inputValue()).toBe(
     'Also rename the tab.\nAnd soon.',
   )
   expect(await selected.count()).toBe(3)
@@ -192,6 +197,32 @@ it('answers a decisions card with letters, arrows and Enter', async () => {
     (await log())?.messages.filter((m) => m.re === second.id && m.from === 'user'),
   ).toHaveLength(1)
   expect((await picked())!.text).toMatch(/^1a\. .+\n\n2a\. .+\n\n3a\. Land it: yes$/)
+})
+
+it('keeps Enter and letters on a focused link in an option preview', async () => {
+  const { page, card } = await openCard()
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowUp')
+  const selected = card.locator('button[aria-current="true"]')
+  const before = await selected.allTextContents()
+  const section = card.getByRole('link', { name: 'Section' })
+  const first = () => section.evaluate((node) => !node.closest('[inert]'))
+  expect(await first()).toBe(true)
+  const external = card.locator('[data-href="https://example.com/"]')
+  await external.focus()
+  await page.keyboard.press('b')
+  expect(await selected.allTextContents()).toEqual(before)
+  await page.keyboard.press('Enter')
+  await page.getByRole('dialog').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'detached' })
+  expect(await first()).toBe(true)
+  await section.focus()
+  await page.keyboard.press('b')
+  expect(await selected.allTextContents()).toEqual(before)
+  await page.keyboard.press('Enter')
+  expect(await first()).toBe(true)
 })
 
 it('sends a held answer when the page is left inside the undo window', async () => {

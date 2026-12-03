@@ -10,9 +10,9 @@ import type {
 } from '@earendil-works/pi-ai'
 import { defineExtension, GenerationTask, hook, ProviderDoc } from '@earendil-works/pi-durable'
 import { traceContext } from './trace.ts'
-import { inProcess } from '../lib/errors.ts'
-import { deadline } from '../lib/timers.ts'
-import type { Cancel } from '../lib/timers.ts'
+import { inProcess } from '../lib/errors.shared.ts'
+import { deadline } from '../lib/timers.shared.ts'
+import type { Cancel } from '../lib/timers.shared.ts'
 import type { CallTrace } from './trace.ts'
 
 export const MAX_WHITESPACE_RUN = 1000
@@ -78,11 +78,11 @@ function record(
   sessionId: string | undefined,
 ) {
   const conversationId = trace.conversationOf(sessionId)
-  const extensionCallInheritsTrace = sessionId === undefined
+  const extensionCallInheritsTrace = conversationId === undefined
   const { finish } = trace.begin(
     {
       kind: 'model',
-      caller: sessionId === undefined ? 'extension' : 'agent',
+      caller: extensionCallInheritsTrace ? 'extension' : 'agent',
       callee: model.provider,
       name: `${model.provider}/${model.id}`,
       ...(conversationId === undefined ? {} : { conversationId }),
@@ -133,6 +133,7 @@ const SAFE_MODEL_ERROR_CODES = new Set([
   'revoked',
   'overloaded',
   'timeout',
+  'stalled',
   'aborted',
   'quota',
   'unavailable',
@@ -147,6 +148,7 @@ export function classify(stopReason: string, message = '') {
   const parts = [stopReason]
   const status = /^\s*([45]\d\d)\b|\b(?:status|http)[\s:=]*([45]\d\d)\b/i.exec(message)
   if (status) parts.push(status[1] ?? status[2])
+  if (/\btimed out\b/i.test(message)) parts.push('timeout')
   for (const word of message.split(/[^A-Za-z_]+/)) {
     const code = SAFE_MODEL_ERROR_CODES.has(word)
       ? word
@@ -157,6 +159,15 @@ export function classify(stopReason: string, message = '') {
     if (parts.length >= 5) break
   }
   return parts.join(' ')
+}
+
+type ThinkingTime = { startedAt: number; durationMs?: number }
+
+function stampThinking(message: AssistantMessage, times: Map<number, ThinkingTime>) {
+  for (const [index, time] of times) {
+    const block = message.content[index]
+    if (block?.type === 'thinking') Object.assign(block, time)
+  }
 }
 
 export function guardStream(
@@ -171,6 +182,7 @@ export function guardStream(
   )
   const guarded = createAssistantMessageEventStream()
   const whitespaceRunsIncludingStringValues = new Map<number, number>()
+  const thinkingTimes = new Map<number, ThinkingTime>()
   let partial: AssistantMessage = {
     role: 'assistant',
     content: [],
@@ -212,7 +224,21 @@ export function guardStream(
       for await (const event of sourceWithFinalResult) {
         if (stalled) return
         restartStallDeadline()
+        if (event.type === 'thinking_start')
+          thinkingTimes.set(event.contentIndex, { startedAt: Date.now() })
+        if (event.type === 'thinking_end') {
+          const time = thinkingTimes.get(event.contentIndex)
+          if (time) time.durationMs = Date.now() - time.startedAt
+        }
         if ('partial' in event) partial = event.partial
+        stampThinking(
+          event.type === 'done'
+            ? event.message
+            : event.type === 'error'
+              ? event.error
+              : event.partial,
+          thinkingTimes,
+        )
         if (event.type === 'toolcall_delta') {
           let run = whitespaceRunsIncludingStringValues.get(event.contentIndex) ?? 0
           for (const char of event.delta) {
@@ -224,7 +250,7 @@ export function guardStream(
             controller.abort()
             const call = event.partial.content[event.contentIndex]
             const name = call?.type === 'toolCall' ? `${call.name} ` : ''
-            // Pi upstream: @earendil-works/pi-ai@1.6.0 src/utils/retry.ts — RETRYABLE_PROVIDER_ERROR_PATTERN decides which errors a generation retries. Drop when Pi Durable lets a stream mark its error retryable.
+            // Pi upstream: @earendil-works/pi-ai@1.7.0 src/utils/retry.ts — RETRYABLE_PROVIDER_ERROR_PATTERN decides which errors a generation retries. Drop when Pi Durable lets a stream mark its error retryable.
             const errorMessage = `Aborted degenerate tool-call arguments: ${name}arguments contain more than ${MAX_WHITESPACE_RUN} whitespace characters in a row; you can retry your request`
             fail(errorMessage)
             return

@@ -1,20 +1,19 @@
-import { parseEntryId, parseConversationId } from '../../lib/ids.ts'
+import { parseEntryId, parseConversationId } from '../../lib/ids.shared.ts'
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema'
 import { configure, defineTool, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import {
   definitionAgent,
   definitionFamily,
-  discoverAgents,
+  agentDefinitions,
   hostDefault,
   onFamily,
 } from '../../lib/agents.ts'
 import { Family } from '../models/api.ts'
 import { readFamilies } from '../../lib/families-settings.ts'
 import { LineageApi, Roots } from '../lineage/api.ts'
-import { actingAs } from '../../lib/acting-as.ts'
-import { imagesParameter, resolveImages } from './images.ts'
-import type { ImagesRef } from './images.ts'
+import { imagesParameter, resolveImages } from '../../lib/images.ts'
+import type { ImagesRef } from '../../lib/images.ts'
 import { send } from './send.ts'
 import { parentOf, Started } from './addresses.ts'
 import { safeToRerun } from '../../lib/replay.ts'
@@ -24,7 +23,7 @@ export const branchTool = (host: ExtensionHost) =>
     name: 'branch',
     deferred: true,
     description:
-      "Start a lineage branch. Its answer returns to you as a reply. Give it a title: one short line naming the work (at most 60 characters), shown in the sidebar and the tally until its summary renames it; without one, the prompt's first 80 characters name it. family names a model family the coordinator runs on instead of its own.",
+      "Start a lineage branch. Its answer reaches you as its report when it stops. Give it a title: one short line naming the work (at most 60 characters), shown in the sidebar and the tally until its summary renames it; without one, the prompt's first 80 characters name it. family names a model family the coordinator runs on instead of its own.",
     parameters: obj({
       prompt: str({ minLength: 1 }),
       title: opt(str({ minLength: 1, maxLength: 60 })),
@@ -37,7 +36,7 @@ export const branchTool = (host: ExtensionHost) =>
       'Lineage atomically deduplicates the fork; Sent deduplicates its first message.',
     ),
     async execute(input, api, ctx) {
-      const from = await actingAs(host, api.conversationId, ctx)
+      const from = api.conversationId
       let id = await api.memo<number>('branch-id', ctx)
       let images: ImagesRef | undefined =
         typeof input.images === 'number' ? parseEntryId(input.images) : input.images
@@ -62,12 +61,7 @@ export const branchTool = (host: ExtensionHost) =>
           throw new Error(
             `Choose a root. Roots: ${roots.map((candidate) => `#${candidate}`).join(', ') || '(none)'}`,
           )
-        const { definitions } = await discoverAgents(
-          host.ultimateRoot,
-          host.projectRoot,
-          host.userHome,
-          host.modelRuntime,
-        )
+        const { definitions } = await agentDefinitions(host)
         const definition = definitions.find((candidate) => candidate.name === 'coordinator')
         if (!definition) throw new Error('Missing coordinator definition')
         const coordinator =
@@ -124,33 +118,18 @@ export const branchTool = (host: ExtensionHost) =>
         {
           to: `#${id}`,
           text: input.prompt,
-          reply: true,
           ...(images === undefined ? {} : { images }),
-          imagesFrom: api.conversationId,
         },
         ctx,
-        {
-          taskId: api.taskId,
-          callId: api.callId,
-          ...(from === api.conversationId ? { serveBranch: true } : {}),
-        },
+        { taskId: api.taskId, callId: api.callId },
       )
-      if (from !== api.conversationId)
-        await host
-          .need(LineageApi)
-          .leaveNote(
-            from,
-            `Side chat #${api.conversationId} started branch #${id}: ${input.prompt.split('\n')[0].slice(0, 160)}`,
-            {
-              from: api.conversationId,
-              requestId: `sidechat:branch:${api.taskId}:${api.callId}`,
-            },
-          )
+      const title = (await host.harness().snapshot(host.metadata, parseConversationId(id), ctx))
+        ?.title
       return {
         output: [
           {
             type: 'text',
-            text: `Branch #${id} started; message ${message} sent.`,
+            text: `Branch #${id}${title ? ` · ${title}` : ''} started; message ${message} sent.`,
           },
         ],
       }

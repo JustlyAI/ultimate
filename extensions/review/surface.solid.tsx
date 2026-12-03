@@ -43,20 +43,20 @@ import {
   useViewport,
   writingAs,
 } from '@/sdk/solid'
-import { compareUrl } from '../../lib/compare.ts'
-import { deadline } from '../../lib/timers.ts'
+import { compareUrl } from '../../lib/compare.shared.ts'
+import { deadline } from '../../lib/timers.shared.ts'
 import { Address } from '../messages/ui.solid.tsx'
 import { useGithubRepo } from '../workspaces/ui.solid.tsx'
-import { draftsKey } from './comments.ts'
+import { draftsKey } from './comments.shared.ts'
 import { useDrafts } from './drafts.solid.tsx'
-import type { Drafts } from './drafts.ts'
+import type { Drafts } from './drafts.web.ts'
 import { CommentedDiff } from './file-diff.solid.tsx'
 import type { Writing } from './file-diff.solid.tsx'
 import { Footer } from './footer.solid.tsx'
-import { excerptFor } from './lines.ts'
+import { excerptFor } from './lines.web.ts'
 import { useSpec, useTarget } from './link.solid.tsx'
-import { setTarget } from './link-state.ts'
-import type { ReviewTarget } from './link-state.ts'
+import { setTarget } from './link-state.web.ts'
+import type { ReviewTarget } from './link-state.web.ts'
 import { Frame, Loading, Notice } from './parts.solid.tsx'
 import { Recipient } from './recipient.solid.tsx'
 import { DiffAction, RecipientAction, SendAction } from './refs.ts'
@@ -434,20 +434,17 @@ function ReviewScope(props: {
   const layout = () => (stored() === 'unified' ? 'unified' : 'split')
   const viewport = useViewport()
   const phone = () => viewport() === 'phone'
-  const args = {
-    get spec() {
-      return props.scope.spec
-    },
-    get conversation() {
-      return props.scope.conversation
-    },
-  }
+  const args = () => ({ spec: props.scope.spec, conversation: props.scope.conversation })
   const diff = useAction(DiffAction, args, { conversation: ROOT, onError: keepLast })
   const github = useGithubRepo()
   const [drafts, update] = useDrafts(() => draftsKey(props.scope.spec, props.scope.conversation))
   const suggested = useAction(RecipientAction, args, { conversation: ROOT, onError: keepLast })
   const to = () => drafts().to ?? suggested.data()?.conversation
   const data = createMemo(() => (diff.data()?.spec === props.scope.spec ? diff.data() : undefined))
+  const noRepository = createMemo(() => {
+    const current = data()
+    return current?.noRepository ? current : undefined
+  })
   const setSpec = (spec: string) => props.setSpec(spec)
   createEffect(
     () => ({ next: diff.data()?.spec, requested: props.scope.spec }),
@@ -460,13 +457,15 @@ function ReviewScope(props: {
     return current ? parse(current) : new Map<string, FileDiffMetadata>()
   })
   const totals = createMemo(() =>
-    data()?.files.reduce(
-      (sum, file) => ({
-        additions: sum.additions + file.additions,
-        deletions: sum.deletions + file.deletions,
-      }),
-      { additions: 0, deletions: 0 },
-    ),
+    noRepository()
+      ? undefined
+      : data()?.files.reduce(
+          (sum, file) => ({
+            additions: sum.additions + file.additions,
+            deletions: sum.deletions + file.deletions,
+          }),
+          { additions: 0, deletions: 0 },
+        ),
   )
   const compare = () => {
     const repo = github()
@@ -521,7 +520,7 @@ function ReviewScope(props: {
           <Selector
             conversation={props.scope.conversation}
             spec={props.scope.spec}
-            title={data()?.title}
+            title={noRepository() ? undefined : data()?.title}
             onChange={(next) => {
               props.setSent(undefined)
               props.setSpec(next)
@@ -585,6 +584,7 @@ function ReviewScope(props: {
       }
     >
       <Switch fallback={<Loading />}>
+        <Match when={noRepository()}>{(nothing) => <Notice>{nothing().title}</Notice>}</Match>
         <Match when={data()}>
           {(selected) => (
             <Show

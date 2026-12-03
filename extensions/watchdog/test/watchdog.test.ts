@@ -5,7 +5,7 @@ import type {
   Task,
   ToolExecutionApi,
 } from '@earendil-works/pi-durable'
-import { apis, openers, until } from '../../../test/helpers.ts'
+import { apis, openers, until, createTestExtensionHost } from '../../../test/helpers.ts'
 import { BACKGROUND_CONTEXT as context, awaitWithContext } from '@earendil-works/chord/context'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { obj } from '@earendil-works/pi-schema'
@@ -18,6 +18,7 @@ import type { FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import {
   configure,
   createRegistry,
+  defineDoc,
   defineExtension,
   defineTask,
   defineTool,
@@ -43,7 +44,6 @@ import subagents from '../../subagents/server.ts'
 import { Workspaces } from '../../workspaces/workspaces.ts'
 import { concludedIn } from '../../conversations/projection.ts'
 import { Metadata } from '../../../server/metadata.ts'
-import type { ExtensionHost } from '../../../server/extensions.ts'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -99,7 +99,7 @@ async function fixture(
   const services = apis()
   services.provided.set('conversations', { concludedIn })
   services.provided.set('workspaces', { doc: Workspaces, get: async () => undefined })
-  const host = {
+  const host = createTestExtensionHost({
     ...services,
     modelRuntime: models,
     harness: () => harness,
@@ -108,7 +108,7 @@ async function fixture(
     onOpen: lifecycle.onOpen,
     scanSubmissions: (...args: Parameters<MemoryStorage['scanSubmissions']>) =>
       storage.scanSubmissions(...args),
-  } as unknown as ExtensionHost
+  })
   const subagentsHost = {
     ...host,
     onOpen: () => {},
@@ -208,7 +208,6 @@ async function fixture(
           conversationId: child.id,
           agent: 'scout',
           background: true,
-          reported: [],
         }
       return child.id
     }, context)
@@ -572,6 +571,38 @@ it('backs off over four continuations, then reports once after all of them', asy
   expect(new Set(requests).size).toBe(4)
 })
 
+it.each(['sent nothing', 'sent no first event'])(
+  'reports after the continuation stalls the same way (%s), naming the stall and the model',
+  async (wording) => {
+    const stall = `Model stream stalled: anthropic/claude-opus-5-5 ${wording} for 300 s`
+    const seen: string[] = []
+    const f = await fixture((transcript) => {
+      const text = inputText(transcript)
+      if (text !== 'fail' && !text.startsWith('Your previous run'))
+        return fauxAssistantMessage('ok')
+      seen.push(text)
+      return error(stall)
+    })
+    const branch = await f.conversation('Silent model')
+    await (await f.submit(branch, 'fail')).wait(context)
+    await f.sleeping()
+    f.advance(RETRY_DELAYS_MS[0])
+    await until(async () => (await f.entries()).length === 1)
+    await until(async () => (await f.tasks()).every((task) => task.state.status === 'terminal'))
+    expect(seen).toHaveLength(2)
+    expect((await f.entries())[0].data).toMatchObject({
+      conversation: branch,
+      error: stall,
+      retried: true,
+      hint: expect.stringMatching(
+        new RegExp(
+          `^anthropic/claude-opus-5-5 stalled twice in a row \\(${wording} for 300 s\\).*not a login problem`,
+        ),
+      ),
+    })
+  },
+)
+
 it('drops a pending continuation once the conversation ran again, even if that run failed too', async () => {
   const seen: string[] = []
   const f = await fixture((transcript) => {
@@ -656,28 +687,31 @@ it('recognizes pi-ai retryable errors, and leaves a conversation that somebody r
   f.release()
 })
 
-it('lets reply:true board messages report their own failures, including during recovery', async () => {
-  const f = await fixture((transcript) =>
-    inputText(transcript) === 'fail' ? error() : fauxAssistantMessage('ok'),
-  )
-  const branch = await f.conversation('Messaged')
+it("continues a run that failed on the user's answer to a card", async () => {
+  const seen: string[] = []
+  const f = await fixture((transcript) => {
+    const text = inputText(transcript)
+    seen.push(text)
+    return text === 'fail' ? error(overloaded) : fauxAssistantMessage('recovered')
+  })
+  const branch = await f.conversation('Answered')
   await f.harness.commit(async (tx) => {
     ;(await tx.doc(Messages, ROOT_CONVERSATION_ID)).messages.push({
       id: 7,
-      from: f.ultimate,
+      from: 'user',
       to: branch,
       text: 'fail',
       at: 0,
       reply: true,
+      re: 6,
       state: 'delivered',
     })
   }, context)
-  await f.detach()
   await (await f.submit(branch, 'fail', 'board:7')).wait(context)
-  await f.reopen()
-  await f.harness.waitForIdle(context)
-  expect(await f.entries()).toHaveLength(0)
-  expect(await f.tasks()).toHaveLength(0)
+  await f.sleeping()
+  f.advance(60_000)
+  await until(async () => seen.length === 2)
+  expect(seen[1]).toMatch(/^Your previous run stopped with a provider error/)
 })
 
 it('reports a faulted message delivery to its sender, once', async () => {
@@ -1010,6 +1044,12 @@ it.each([
     undefined,
   ],
   ['Overloaded (529)', true, undefined],
+  // Two branches retried this for an hour before being handed to fresh ones (#1100481, #1111974).
+  [
+    "Claude Code request rewrite failed: Claude Code request has 190 user messages where Pi's history has 191",
+    false,
+    'This history does not map onto Claude Code’s request, so every retry fails the same way; switch this conversation to another model or hand its work to a fresh branch, and report the mismatch',
+  ],
   // A conversation pinned to a provider whose login was removed (rog, 2026-10-25).
   [
     'Provider is not configured: openrouter',
@@ -1117,4 +1157,116 @@ it.each([
   expect(
     unreachableEndpoint(text, () => (text.startsWith('getaddrinfo') ? `${base}:8443` : base)),
   ).toEqual(endpoint)
+})
+
+const ReceiptsDoc = defineDoc<{
+  highWater?: number
+  tasks: Record<string, true>
+  pending?: Record<string, true>
+}>({
+  kind: 'watchdog.receipts',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  checkpointWhen: () => false,
+  initial: () => ({ tasks: {} }),
+})
+
+it('advances the watermark past held tasks, tracking them in pending until they settle', async () => {
+  const f = await fixture((transcript) => {
+    if (inputText(transcript).startsWith('[run failed]')) return fauxAssistantMessage('ok')
+    if (inputText(transcript) === 'fail') return error('boom')
+    return transcript.messages.at(-1)?.role === 'toolResult'
+      ? fauxAssistantMessage('done')
+      : fauxAssistantMessage([fauxToolCall('hold', {})], { stopReason: 'toolUse' })
+  })
+  const readReceipts = () => f.harness.snapshot(ReceiptsDoc, ROOT_CONVERSATION_ID, context)
+  const generationTask = async (id: ConversationId) =>
+    (
+      await f.harness.commit(
+        (tx) => tx.scanTasks({ conversationId: id, kind: 'pi.generation' }, 500),
+        context,
+      )
+    ).items[0]
+
+  // First failure runs and settles completely; reopen advances highWater past it and prunes its receipt.
+  const first = await f.conversation('First')
+  await (await f.submit(first, 'fail')).wait(context)
+  await until(async () => (await f.entries()).length === 1)
+  await f.harness.waitForIdle(context)
+  expect(Object.keys((await readReceipts())!.tasks)).toHaveLength(1)
+
+  await f.reopen()
+  await f.harness.waitForIdle(context)
+  expect((await readReceipts())!.tasks).toEqual({})
+
+  // A held older task no longer pins the watermark: reopen advances highWater past the newer failure and
+  // tracks the held task in pending instead, so the newer failure is reported exactly once across reopens.
+  const blocker = await f.conversation('Blocker')
+  await f.submit(blocker, 'hold')
+  await until(async () => f.held())
+  const heldIds = (
+    await f.harness.commit((tx) => tx.scanTasks({ conversationId: blocker }, 500), context)
+  ).items.map((task) => String(task.id))
+
+  const second = await f.conversation('Second')
+  await (await f.submit(second, 'fail')).wait(context)
+  await until(async () => (await f.entries()).length === 2)
+  await until(async () =>
+    (await f.harness.commit((tx) => tx.scanTasks({}, 500), context)).items.every(
+      (task) => task.conversationId === blocker || task.state.status === 'terminal',
+    ),
+  )
+  const failedTask = await generationTask(second)
+  expect(Object.keys((await readReceipts())!.tasks)).toEqual([String(failedTask.id)])
+
+  await f.reopen()
+  const duringHold = (await readReceipts())!
+  expect(duringHold.tasks).toEqual({})
+  expect(Object.keys(duringHold.pending ?? {})).toEqual(heldIds)
+  expect(duringHold.highWater!).toBeGreaterThanOrEqual(failedTask.id)
+  expect(await f.entries()).toHaveLength(2)
+
+  // Once the held task finishes, the next reopen clears it from pending.
+  f.release()
+  await f.harness.waitForIdle(context)
+  await f.reopen()
+  await f.harness.waitForIdle(context)
+  const afterRelease = (await readReceipts())!
+  expect(afterRelease.tasks).toEqual({})
+  expect(afterRelease.pending).toEqual({})
+  expect(afterRelease.highWater!).toBeGreaterThanOrEqual(failedTask.id)
+  expect(await f.entries()).toHaveLength(2)
+})
+
+it('reports a held task that fails after a reopen exactly once', async () => {
+  const f = await fixture((transcript) => {
+    if (inputText(transcript).startsWith('[run failed]')) return fauxAssistantMessage('ok')
+    return transcript.messages.at(-1)?.role === 'toolResult'
+      ? error('boom')
+      : fauxAssistantMessage([fauxToolCall('hold', {})], { stopReason: 'toolUse' })
+  })
+  const readReceipts = () => f.harness.snapshot(ReceiptsDoc, ROOT_CONVERSATION_ID, context)
+
+  const blocker = await f.conversation('Blocker')
+  await f.submit(blocker, 'hold')
+  await until(async () => f.held())
+  // The reopen moves the held conversation's tasks below the watermark and into pending; only that
+  // lets the failure below, which the open scan will never see again, be reported at all.
+  await f.reopen()
+
+  await f.detach()
+  f.release()
+  await f.harness.waitForIdle(context)
+  expect(await f.entries()).toHaveLength(0)
+
+  await f.reopen()
+  await until(async () => (await f.entries()).length === 1)
+  await f.harness.waitForIdle(context)
+  await f.reopen()
+  await f.harness.waitForIdle(context)
+  expect(await f.entries()).toHaveLength(1)
+  expect((await readReceipts())!.pending).toEqual({})
+  expect(f.notices).toEqual([])
 })

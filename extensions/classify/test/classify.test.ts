@@ -24,12 +24,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import classify, { cooldownMs, retryHeaders } from '../server.ts'
 import { ClassifyApi } from '../api.ts'
 import type { ClassifyService } from '../api.ts'
-import { Judge } from '../../messages/api.ts'
-import type { JudgeService } from '../../messages/api.ts'
 import { writeSecret } from '../../secrets/store.ts'
-import type { ExtensionHost } from '../../../server/extensions.ts'
 import { context } from '../../../server/harness.ts'
-import { removeTemp, temp } from '../../../test/helpers.ts'
+import { removeTemp, temp, createTestExtensionHost } from '../../../test/helpers.ts'
 
 const cleanup: string[] = []
 const cleanups: (() => Promise<void>)[] = []
@@ -62,15 +59,17 @@ async function fixture(
   const implemented = new Map<string, unknown>()
   const implement = (api: { name: string }, service: unknown) => implemented.set(api.name, service)
   const notice = vi.fn<(message: string) => void>()
-  const extension = classify({
-    userHome: root,
-    implement,
-    modelRuntime,
-    notice,
-    harness: opened,
-    onOpen: (callback: () => Promise<void>) => openers.push(callback),
-    onClose: (callback: () => Promise<void>) => cleanups.push(callback),
-  } as unknown as ExtensionHost)
+  const extension = classify(
+    createTestExtensionHost({
+      userHome: root,
+      implement,
+      modelRuntime,
+      notice,
+      harness: opened,
+      onOpen: (callback: () => Promise<void>) => openers.push(callback),
+      onClose: (callback: () => Promise<void>) => cleanups.push(callback),
+    }),
+  )
   if (!harness) {
     own = await Harness.open(
       await storage(),
@@ -87,7 +86,6 @@ async function fixture(
     root,
     notice,
     service: implemented.get(ClassifyApi.name) as ClassifyService,
-    judge: implemented.get(Judge.name) as JudgeService,
     extension,
     modelRuntime,
     openers,
@@ -296,21 +294,6 @@ it('includes the HTTP status and truncated response body without retrying', asyn
     `TypeSafe 429: ${'x'.repeat(1000)}`,
   )
   expect(fetch).toHaveBeenCalledTimes(1)
-})
-
-it("keeps a provider's response body out of the branch judge's errors, also when cancelled", async () => {
-  const { judge } = await fixture()
-  vi.stubGlobal(
-    'fetch',
-    vi
-      .fn<typeof globalThis.fetch>()
-      .mockImplementation(async () => new Response('echo-sentinel', { status: 429 })),
-  )
-  const state = { branch_said_before: '', inputs: [], final_answer: 'Done' }
-  await expect(judge.report(state, new AbortController().signal)).rejects.toThrow(/^TypeSafe 429$/)
-  const cancelled = new AbortController()
-  cancelled.abort()
-  await expect(judge.report(state, cancelled.signal)).rejects.toThrow(/^cancelled$/)
 })
 
 it('stops sending after a 402 until the cooldown ends', async () => {

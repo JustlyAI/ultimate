@@ -23,15 +23,34 @@ const commands: Record<Suite, string[]> = {
 const sharedByEveryTest =
   /^(server|shared|lib|lint|bin|patches|web\/src\/sdk)\/|^test\/(?!.*\.test\.)|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts|tsconfig[^/]*\.json)$/
 const reachedThroughBundleOrProcess = /^(web|scripts)\//
-const extensionSource = /^extensions\/[^/]+\/(?!test\/)/
+const extensionDoc = (path: string) =>
+  path.endsWith('.md') && !/^extensions\/[^/]+\/agents\/[^/]+$/.test(path)
+const extensionSource = (path: string) =>
+  /^extensions\/[^/]+\/(?!test\/)/.test(path) && !extensionDoc(path)
+const browserOnly = /\.(solid\.tsx|web\.ts|css)$/
 const bootsEveryExtension = 'test/e2e/disable-each.test.ts'
+const buildsTheBundle = 'test/e2e/web-build.test.ts'
+const readersOf: [RegExp, string][] = [
+  [/^(\.ultimate\/)?skills\//, 'test/skills.test.ts'],
+  [/^(\.ultimate\/)?agents\//, 'test/ultimate.test.ts'],
+]
 const e2eFile = /(^|\/)test\/e2e\//
 const testFile = /\.test\.(ts|solid\.tsx)$/
 
-export function wholeSuites(paths: string[]): Suite[] {
-  if (paths.some((path) => sharedByEveryTest.test(path))) return ['fast', 'e2e']
-  if (paths.some((path) => reachedThroughBundleOrProcess.test(path))) return ['e2e']
-  return []
+export type Whole = { suites: Suite[]; path?: string; reason?: string }
+
+export function wholeSuites(paths: string[]): Whole {
+  const shared = paths.find((path) => sharedByEveryTest.test(path))
+  if (shared)
+    return { suites: ['fast', 'e2e'], path: shared, reason: 'a shared layer every test reaches' }
+  const reached = paths.find((path) => reachedThroughBundleOrProcess.test(path))
+  if (reached)
+    return {
+      suites: ['e2e'],
+      path: reached,
+      reason: 'e2e tests reach it through the bundle or a process',
+    }
+  return { suites: [] }
 }
 
 const suiteOf = (file: string): Suite => (e2eFile.test(file) ? 'e2e' : 'fast')
@@ -57,6 +76,13 @@ export function extensionFolders(paths: string[], cwd: string) {
     for (const name of reached) if (graph.has(name)) folders.add(`${root}/${name}/test/`)
   }
   return [...folders]
+}
+
+function changesCoreTier(paths: string[], cwd: string) {
+  const changed = paths.filter(extensionSource)
+  if (!changed.length) return false
+  const graph = extensionGraph(join(cwd, 'extensions'))
+  return changed.some((path) => graph.get(path.split('/')[1])?.core)
 }
 
 const lines = (text: string) => text.split('\0').filter(Boolean)
@@ -88,6 +114,10 @@ async function testsNaming(cwd: string, paths: string[]) {
   })
 }
 
+async function browserTests(cwd: string) {
+  return gitList(cwd, 'grep', '-l', '-z', '-F', 'playwright-core', '--', 'test/e2e/*.test.ts')
+}
+
 async function testsIn(cwd: string, folder: string) {
   const listed = await gitList(
     cwd,
@@ -104,9 +134,15 @@ async function testsIn(cwd: string, folder: string) {
 export async function selectByPath(cwd: string, paths: string[]) {
   const files = new Set<string>()
   for (const file of await testsNaming(cwd, paths)) files.add(file)
-  for (const folder of extensionFolders(paths, cwd))
+  for (const folder of extensionFolders(
+    paths.filter((path) => !extensionDoc(path)),
+    cwd,
+  ))
     for (const file of await testsIn(cwd, folder)) files.add(file)
-  if (paths.some((path) => extensionSource.test(path))) files.add(bootsEveryExtension)
+  for (const path of paths.filter(extensionSource))
+    files.add(browserOnly.test(path) ? buildsTheBundle : bootsEveryExtension)
+  if (changesCoreTier(paths, cwd)) for (const file of await browserTests(cwd)) files.add(file)
+  for (const [path, reader] of readersOf) if (paths.some((p) => path.test(p))) files.add(reader)
   for (const path of paths) if (testFile.test(path)) files.add(path)
   return [...files].filter((file) => existsSync(join(cwd, file)))
 }
@@ -126,12 +162,12 @@ async function vitestList(cwd: string, suite: Suite, args: string[]) {
   }
 }
 
-async function select(cwd: string, base: string) {
+export async function select(cwd: string, base: string) {
   const paths = await changedPaths(cwd, base)
   const whole = wholeSuites(paths)
   const files: Record<Suite, Set<string>> = { fast: new Set(), e2e: new Set() }
   for (const suite of suites)
-    if (!whole.includes(suite))
+    if (!whole.suites.includes(suite))
       for (const file of await vitestList(cwd, suite, ['--changed', base])) files[suite].add(file)
   for (const file of await selectByPath(cwd, paths)) files[suiteOf(file)].add(file)
   return { paths, whole, files }
@@ -147,38 +183,53 @@ function run([command, ...args]: string[], env = process.env) {
   })
 }
 
-export async function narrows(suite: Suite, args: string[]) {
-  if (args.includes('--help') || args.includes('-h')) return true
+export const heavy = (selected: number, every: number) => selected * 4 >= every
+
+export async function locks(suite: Suite, args: string[], selected?: number) {
+  if (args.includes('--help') || args.includes('-h')) return false
   const { filter } = parseCLI(['vitest', ...args])
-  if (!filter.length) return false
+  if (!filter.length) return true
   const cwd = process.cwd()
-  const [selected, every] = await Promise.all([
-    vitestList(cwd, suite, filter),
+  const [count, every] = await Promise.all([
+    selected ?? vitestList(cwd, suite, filter).then((files) => files.length),
     vitestList(cwd, suite, []),
   ])
-  return selected.length < every.length
+  return heavy(count, every.length)
 }
 
-async function runSuite(suite: Suite, args: string[]) {
-  const whole = !(await narrows(suite, args))
-  return run([...commands[suite], ...args], whole ? wholeSuiteEnv : process.env)
+async function runSuite(suite: Suite, args: string[], selected?: number) {
+  const lock = await locks(suite, args, selected)
+  return run([...commands[suite], ...args], lock ? wholeSuiteEnv : process.env)
 }
 
-async function affected(base: string | undefined) {
+async function affected(args: string[]) {
   const cwd = process.cwd()
+  const list = args.includes('--list')
+  const json = args.includes('--json')
+  if (json && !list) throw new Error('--json only goes with --list: affected --list --json [base]')
+  const base = args.find((arg) => arg !== '--list' && arg !== '--json')
   const from =
     base ?? process.env.ULTIMATE_LANDER_BASE ?? (await git(cwd, 'merge-base', 'HEAD', 'main'))
   const { paths, whole, files } = await select(cwd, from)
+  if (json) {
+    console.log(
+      JSON.stringify({ paths, whole, files: { fast: [...files.fast], e2e: [...files.e2e] } }),
+    )
+    return 0
+  }
   console.log(`${paths.length} paths changed since ${from.slice(0, 8)}.`)
   for (const suite of suites)
     console.log(
-      whole.includes(suite)
-        ? `${suite}: every test, a shared layer changed`
+      whole.suites.includes(suite)
+        ? `${suite}: every test, ${whole.path} changed (${whole.reason})`
         : `${suite}: ${files[suite].size} test files${files[suite].size ? `\n  ${[...files[suite]].join('\n  ')}` : ''}`,
     )
+  if (list) return 0
   for (const suite of suites) {
-    if (!whole.includes(suite) && !files[suite].size) continue
-    const code = await runSuite(suite, whole.includes(suite) ? [] : [...files[suite]])
+    if (!whole.suites.includes(suite) && !files[suite].size) continue
+    const code = whole.suites.includes(suite)
+      ? await runSuite(suite, [])
+      : await runSuite(suite, [...files[suite]], files[suite].size)
     if (code) return code
   }
   return 0
@@ -187,6 +238,8 @@ async function affected(base: string | undefined) {
 if (import.meta.main) {
   const [mode, ...args] = process.argv.slice(2)
   if (mode !== 'fast' && mode !== 'e2e' && mode !== 'affected')
-    throw new Error('Usage: node scripts/test.ts fast|e2e [vitest args] | affected [base]')
-  process.exitCode = await (mode === 'affected' ? affected(args[0]) : runSuite(mode, args))
+    throw new Error(
+      'Usage: node scripts/test.ts fast|e2e [vitest args] | affected [--list [--json]] [base]',
+    )
+  process.exitCode = await (mode === 'affected' ? affected(args) : runSuite(mode, args))
 }

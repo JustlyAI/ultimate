@@ -1,6 +1,6 @@
 import type { Component } from 'solid-js'
-import { deadline } from '../../../lib/timers.ts'
-import type { Cancel } from '../../../lib/timers.ts'
+import { deadline } from '../../../lib/timers.shared.ts'
+import type { Cancel } from '../../../lib/timers.shared.ts'
 import type { ConversationSummary } from '../../../shared/protocol.ts'
 import { events } from './events.ts'
 import { errorMessage } from './format.ts'
@@ -20,6 +20,7 @@ import type {
   InlineCodeRenderer,
   LinkRenderer,
   PanelContribution,
+  ShortcutMap,
   SlotName,
   SurfaceContribution,
   ToolRenderer,
@@ -57,6 +58,8 @@ export interface SurfaceItem extends SurfaceContribution {
 }
 export interface CommandItem extends CommandContribution {
   extension: string
+  /** The keys its contribution declares, before the user's shortcuts apply. */
+  defaultKeys?: string
 }
 export interface DocumentItem extends DocumentContribution {
   extension: string
@@ -116,7 +119,6 @@ const shapes: Record<keyof WebExtension, [Check, string]> = {
     ),
     'an array of { id, title, icon?, component, order?, tab? }',
   ],
-  panelBadges: [objectOf(isComponent), 'an object of panel id → badge component'],
   surfaces: [
     arrayOf(
       fields({
@@ -349,16 +351,6 @@ export function panelItems(records: readonly ExtensionRecord[]): PanelItem[] {
     .toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0))
 }
 
-export function panelBadges(
-  records: readonly ExtensionRecord[],
-  id: string,
-): { extension: string; version: number; component: Component }[] {
-  return records.flatMap((record) => {
-    const component = record.extension?.panelBadges?.[id]
-    return component ? [{ extension: record.name, version: record.version, component }] : []
-  })
-}
-
 export function shownPanels<P extends Pick<PanelItem, 'id' | 'tab'>>(
   panels: readonly P[],
   selected: string | null,
@@ -412,12 +404,19 @@ export function commandApplies(
 export function commandItems(
   records: readonly ExtensionRecord[],
   base: readonly CommandItem[] = [],
+  shortcuts: ShortcutMap = {},
 ): CommandItem[] {
   const byId = new Map(base.map((command) => [command.id, command]))
   for (const { name, extension } of records)
     for (const command of extension?.commands ?? [])
       byId.set(command.id, { ...command, extension: name })
-  return [...byId.values()]
+  return [...byId.values()].map((command) => ({
+    ...command,
+    keys: Object.hasOwn(shortcuts, command.id)
+      ? (shortcuts[command.id] ?? undefined)
+      : command.keys,
+    defaultKeys: command.keys,
+  }))
 }
 
 export function documentItems(records: readonly ExtensionRecord[]): Map<string, DocumentItem> {

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { afterAll, expect, it, vi } from 'vitest'
 import { context, prepareHarness } from '../server/harness.ts'
-import { eventLog } from '../server/events.ts'
+import { eventLog, eventStatusReader } from '../server/events.ts'
 import { defineEvent } from '../shared/events.ts'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
@@ -275,7 +275,7 @@ it('records a failed model call by classification only, never the provider messa
   collection.setProvider(faux.provider)
   const models = guardToolArguments(collection, {
     begin: trace.begin,
-    conversationOf: () => 7 as ConversationId,
+    conversationOf: (sessionId) => (sessionId === 's' ? (7 as ConversationId) : undefined),
   })
   // Provider messages can echo the request: a prompt or a key must not reach the row.
   const errorMessage =
@@ -295,6 +295,11 @@ it('records a failed model call by classification only, never the provider messa
   expect(classify('error', 'socket hang up: ECONNRESET at status: 503')).toBe(
     'error 503 ECONNRESET',
   )
+  // An overnight proxy outage left these as a bare `error` in the trace.
+  expect(classify('error', 'Model stream stalled: my-proxy sent nothing for 300 s')).toBe(
+    'error stalled',
+  )
+  expect(classify('error', 'Request timed out.')).toBe('error timeout')
 
   // A direct completeSimple call (health's pings) is one model row as well.
   faux.setResponses([fauxAssistantMessage('pong')])
@@ -307,6 +312,12 @@ it('records a failed model call by classification only, never the provider messa
     name: 'faux/faux-1',
     ok: true,
   })
+
+  // A side call carries a session id of its own; it is still the extension's call, not the conversation's turn.
+  faux.setResponses([fauxAssistantMessage('summary')])
+  await models.streamSimple(model, { messages: [] }, { sessionId: 's:side' }).result()
+  await until(() => trace.reader.query().length === 3)
+  expect(trace.reader.query()[2]).toMatchObject({ kind: 'model', caller: 'extension' })
   trace.close()
 })
 
@@ -468,7 +479,12 @@ it('writes a repeated poll that emits an event, with its chain, so its reactors 
   trace.open()
   // Real time: every poll here runs well within the minute a written one stands for its repeats.
   try {
-    const log = eventLog(() => opened.harness, trace.run, trace.keep)
+    const log = eventLog(
+      () => opened.harness,
+      () => eventStatusReader(prepared.eventStorage()),
+      trace.run,
+      trace.keep,
+    )
     const Pinged = defineEvent<{ fail: boolean }>('test.pinged')
     // A reactor reached through the event's copied context: one passes, one throws.
     const reactor = log.reactor('test/on-pinged', [Pinged], (_tx, event) => {
@@ -496,7 +512,7 @@ it('writes a repeated poll that emits an event, with its chain, so its reactors 
     // Repeats that emit are written with their chain, and each reactor run sits under its emitting call.
     await poll(false)
     await poll(true)
-    // The failing event stays pending and is retried on later commits, so it may run more than once.
+    // The failing event stays pending and is retried, so it may run more than once.
     await until(() => rows().some((row) => row.kind === 'reactor' && !row.ok))
     const reactors = rows().filter((row) => row.kind === 'reactor')
     expect(reactors[0]).toMatchObject({ ok: true })

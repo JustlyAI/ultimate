@@ -4,10 +4,10 @@ import type { JSX } from '@solidjs/web'
 import { Show, createMemo } from 'solid-js'
 import { MessageActions, UserText, ROOT, cn, formatAgo, useDocOf, useNow } from '@/sdk/solid'
 import { AgentMark, AgentTitle } from '../conversations/ui.solid.tsx'
-import { accentOf } from './accent.ts'
+import { accentOf } from './accent.web.ts'
 import { Address } from './address.solid.tsx'
 import { Body, Navigate, openMessage, useAccentOf } from './card-parts.solid.tsx'
-import { answerTo, sentStatus } from './data.ts'
+import { answerTo, sentStatus } from './data.web.ts'
 import { MessageImages } from './message-images.solid.tsx'
 import { MessagesDoc } from './refs.ts'
 import type { Message } from './refs.ts'
@@ -34,9 +34,19 @@ export function Bubble(props: {
     const state = status()
     return state === 'sending'
       ? !writing()
-      : state === 'yours' || state === 'failed' || state === 'stopped' || state === 'dismissed'
+      : state === 'yours' ||
+          state === 'failed' ||
+          state === 'stopped' ||
+          state === 'dismissed' ||
+          state === 'replaced' ||
+          state === 'closed'
   }
-  const statusLabel = () => (status() === 'yours' ? 'awaiting your reply' : status())
+  const statusLabels: Record<string, string> = {
+    yours: 'awaiting your reply',
+    replaced: 'replaced by a newer question · you can still answer it',
+    closed: 'closed when this conversation was concluded',
+  }
+  const statusLabel = () => statusLabels[status() ?? ''] ?? status()
   return (
     <section
       class="group/bubble mt-2 w-full min-w-0"
@@ -195,6 +205,7 @@ function AttachedAnswer(props: { answer: Message; question: Message }) {
       </div>
       <Show when={!dismissed() || via()}>
         <UserText
+          at={props.answer.at}
           class="mt-1.5 rounded-md border border-border/70 bg-secondary/60 px-3 py-2 text-[13px] leading-relaxed"
           text={props.answer.text}
         />

@@ -9,13 +9,22 @@ import type {
   Tx,
 } from '@earendil-works/pi-durable'
 import { onCommit } from '../../lib/commits.ts'
-import { parseEntryId } from '../../lib/ids.ts'
+import { parseEntryId } from '../../lib/ids.shared.ts'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { UiState } from '../../shared/ui-state.ts'
 
 export async function concludedIn(tx: Tx): Promise<Set<ConversationId>> {
   const ids = (await tx.doc(UiState, ROOT_CONVERSATION_ID))['ext.conversations.concluded']
   return new Set(Array.isArray(ids) ? (ids as ConversationId[]) : [])
+}
+
+export async function concludedOnceIn(tx: Tx): Promise<Set<ConversationId>> {
+  const at = (await tx.doc(UiState, ROOT_CONVERSATION_ID))['ext.conversations.concludedAt']
+  return new Set(
+    at && typeof at === 'object' && !Array.isArray(at)
+      ? Object.keys(at).map((id) => Number(id) as ConversationId)
+      : [],
+  )
 }
 
 const ProjectedThroughAtCleanClose = defineDoc<Record<string, EntryId>>({

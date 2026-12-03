@@ -12,6 +12,7 @@ import type { OpenHost } from '../../../server/harness.ts'
 import type { ExtensionHost } from '../../../server/extensions.ts'
 import type { ActionContext } from '../../../server/actions.ts'
 import { Metadata } from '../../../server/metadata.ts'
+import type { ConversationSummary } from '../../../shared/protocol.ts'
 import { docs as lineageDocs } from '../../lineage/server.ts'
 import { Messages } from '../../messages/api.ts'
 import { Todos } from '../../todos/server.ts'
@@ -20,16 +21,25 @@ import { ContextUsageDoc } from '../../conversations/api.ts'
 import { SubmitAfter, submitAfter } from '../../conversations/submit.ts'
 import automations, { actions as automationActions, Automations } from '../../automations/server.ts'
 import { Hold } from '../../automations/api.ts'
+import { DreamApi } from '../api.ts'
 import dream, { actions, branched, Next, toolStats, userActions } from '../server.ts'
 import { buildSeed } from '../seed.ts'
 import {
   AUTOMATION_NAME,
   BuiltInDoc,
   ensureAutomation,
+  fired,
   PAUSE_NAME,
   PauseDoc,
 } from '../built-ins.ts'
-import { apis, eventHost, openers, temp, until } from '../../../test/helpers.ts'
+import {
+  apis,
+  eventHost,
+  openers,
+  temp,
+  until,
+  createTestExtensionHost,
+} from '../../../test/helpers.ts'
 
 const openedHosts: OpenHost[] = []
 /** The extensions' close callbacks: automations' minute timer stops before its harness closes. */
@@ -57,12 +67,13 @@ async function fixture() {
   closers.push(lifecycle.close)
   const tokens = [...lineageDocs, Messages, Todos]
   const resources = new Map<string, unknown>()
+  const summaries: ConversationSummary[] = []
   const events = eventHost(() => opened.harness, 'test')
   const services = apis(
     new Map<string, unknown>([
-      ['messages', { send: async () => ({}), dropped: async () => {} }],
+      ['messages', { send: async () => ({}) }],
       ['lineage', { rootOf: async () => undefined }],
-      ['conversations', { submitAfter }],
+      ['conversations', { submitAfter, concludedIn: async () => new Set() }],
       [
         'subagents',
         {
@@ -77,7 +88,7 @@ async function fixture() {
     if (extension !== 'automations') throw new Error(`Unexpected ${extension}/${action}`)
     return automationActions[action as 'list'](args, { host } as ActionContext)
   })
-  const host = {
+  const host = createTestExtensionHost({
     ...prepared,
     ...events,
     ...services,
@@ -98,12 +109,12 @@ async function fixture() {
       { name: 'subagents', enabled: true },
       { name: 'automations', enabled: true },
     ],
-    conversations: () => [],
+    conversations: () => summaries,
     doc: (kind: string) =>
       tokens.find((token) => token.definition.kind === kind) ?? events.doc(kind),
     notice: () => {},
     invoke,
-  } as unknown as ExtensionHost
+  })
   prepared.registry.install(defineExtension({ name: 'conversations', tasks: [SubmitAfter] }))
   prepared.registry.install(automations(host))
   prepared.registry.install(dream(host))
@@ -149,6 +160,7 @@ async function fixture() {
     host,
     harness,
     ultimate,
+    summaries,
     own,
     ownPause,
     ids,
@@ -156,7 +168,18 @@ async function fixture() {
     usage,
     requests,
     settle: () => until(events.settled),
-    call: { host, conversationId: ultimate } as unknown as ActionContext,
+    call: { host, conversationId: ultimate, by: { source: 'person' } } as unknown as ActionContext,
+    agentCall: {
+      host,
+      conversationId: ultimate,
+      by: { source: 'agent' },
+    } as unknown as ActionContext,
+    /** @ultimate's newest `dream.*` entry, its model text included. */
+    lastAsk: () =>
+      harness.commit(async (tx) => {
+        const page = await tx.scanEntries({ conversationId: ultimate }, 50)
+        return JSON.stringify(page.items.find((entry) => entry.kind.startsWith('dream.')))
+      }, context),
     action: (name: keyof typeof automationActions, args: JsonValue = {}) =>
       automationActions[name](args, {
         host,
@@ -262,19 +285,54 @@ it('makes the built-ins again in a new chapter with the conditions the user edit
   })
 })
 
-it("asks @ultimate to dream on a built-in's fire, beside the fire's own wake-up, once per fire", async () => {
+it("asks the user on a built-in's fire instead of dreaming, and Start launches @ultimate's parked handoff", async () => {
   const f = await fixture()
   const id = (await f.own())!
+  const pause = (await f.ownPause())!
+  const ask = async () => (await f.harness.snapshot(Next, ROOT_CONVERSATION_ID, context))?.ask
   f.host.harness().resume()
   await f.usage(71)
   await f.settle()
-  // The fire's own input wakes @ultimate; the dream ask is a passive write in that run, so it costs one turn.
+  // The fire opens the ask; @ultimate is asked only to park its handoff, in the fire's own run.
   await until(async () => (await f.requests()).length === 1)
-  expect(await f.requests()).toEqual([{ requestId: `dream.requested:${id}:1`, type: 'write' }])
-  // Still above: no second fire, no second ask.
-  await f.usage(75)
-  await until(async () => (await f.record(id)).condition?.value === 75)
-  expect(await f.requests()).toHaveLength(1)
+  expect(await f.requests()).toEqual([{ requestId: `dream.asked:${id}:1`, type: 'write' }])
+  expect(await f.lastAsk()).toContain('park {handoff}')
+  expect(await ask()).toMatchObject({ automation: { id, name: AUTOMATION_NAME } })
+  // While it is open, neither built-in asks again.
+  expect(await f.harness.commit((tx) => f.host.need(Hold).held(tx, pause), context)).toBe(true)
+  expect(await actions.park({ handoff: 'Open: three branches.' }, f.call)).toMatchObject({
+    parked: expect.any(Number),
+  })
+  const waiting = () => f.host.need(DreamApi).waiting(context)
+  expect(await waiting()).toBe(1)
+  await actions.later({ until: Date.now() + 3600_000 }, f.call)
+  expect(await waiting()).toBe(0)
+  await actions.later({ idle: true }, f.call)
+  expect((await ask())?.snooze).toEqual({ idle: true })
+  expect(await waiting()).toBe(1)
+  // Start, here by @ultimate in the user's place, sends the parked handoff and closes the ask.
+  expect(await actions.start(null, f.agentCall)).toEqual({ requested: true })
+  await until(async () => (await f.requests()).length === 2)
+  expect((await f.requests())[1].type).toBe('input')
+  expect(await f.lastAsk()).toContain('Open: three branches.')
+  expect(await f.lastAsk()).toContain('"agent":true')
+  expect(await ask()).toBeUndefined()
+  await expect(actions.skip(null, f.call)).rejects.toThrow('No dream ask is open')
+})
+
+it('keeps the open ask when a second fire passed the hold before the first one opened it', async () => {
+  const f = await fixture()
+  const id = (await f.own())!
+  const pause = (await f.ownPause())!
+  // Both fires were queued past the hold; their reactors run one after the other.
+  f.host.harness().resume()
+  await f.harness.commit((tx) => fired(f.host, tx, id, 1), context)
+  await f.harness.commit((tx) => fired(f.host, tx, pause, 1), context)
+  expect((await f.harness.snapshot(Next, ROOT_CONVERSATION_ID, context))?.ask?.automation.id).toBe(
+    id,
+  )
+  await until(async () => (await f.requests()).length === 1)
+  expect(await f.requests()).toEqual([{ requestId: `dream.asked:${id}:1`, type: 'write' }])
 })
 
 it('dreams once per chapter: neither built-in fires after a dream ran in it', async () => {
@@ -298,7 +356,7 @@ it('dreams once per chapter: neither built-in fires after a dream ran in it', as
 
 it("asks @ultimate to dream on the user's Dream, prepares the next chapter, and replaces it", async () => {
   const f = await fixture()
-  expect(userActions).toEqual(['start', 'ready', 'dismiss', 'asleep', 'switch'])
+  expect(userActions).toEqual(['ready', 'dismiss', 'asleep', 'switch', 'later', 'skip'])
   expect(await actions.start(null, f.call)).toEqual({ requested: true })
   await until(async () => (await f.requests()).length === 1)
   expect((await f.requests())[0].type).toBe('input')
@@ -320,15 +378,29 @@ it("asks @ultimate to dream on the user's Dream, prepares the next chapter, and 
     'at most 12000',
   )
   const first = await actions.prepare(ready, f.call)
-  expect(first).toMatchObject(ready)
+  expect(first).toMatchObject({ ...ready, unmentioned: [] })
   // Its card is a passive write: @ultimate's running turn reads it.
   await until(async () => (await f.requests()).length === 2)
   expect((await f.requests())[1]).toEqual({
     requestId: `dream.prepared:${first.at}`,
     type: 'write',
   })
-  const second = await actions.prepare({ ...ready, chapter: 'second-try' }, f.call)
-  expect((await f.harness.snapshot(Next, ROOT_CONVERSATION_ID, context))?.prepared).toEqual(second)
+  expect(await f.lastAsk()).not.toContain('does not name')
+  // Open work the handoff leaves out is named back, in the answer and on the card's model text.
+  f.summaries.push(
+    { id: 40 as ConversationId, title: 'Preview round', label: 'coordinator', busy: false },
+    { id: 41 as ConversationId, title: 'Side chat', label: 'side-chat', busy: false },
+  )
+  const second = await actions.prepare(
+    { ...ready, chapter: 'second-try', handoff: 'Open: the preview round (#40).' },
+    f.call,
+  )
+  expect(second.unmentioned).toEqual(['#41 Side chat'])
+  expect(await f.lastAsk()).toContain(
+    'The handoff does not name this open work: #41 Side chat. Say in it what each needs',
+  )
+  const { unmentioned: _, ...stored } = second
+  expect((await f.harness.snapshot(Next, ROOT_CONVERSATION_ID, context))?.prepared).toEqual(stored)
 })
 
 it("marks the branch a dream request's turn started as the dream, and asks @ultimate to prepare on Fall asleep", async () => {

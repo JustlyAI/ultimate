@@ -6,9 +6,8 @@ import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node'
 import { expect, it, vi } from 'vitest'
 import { context } from '../../../../server/harness.ts'
 import browserExtension, { browserBinary } from '../../server.ts'
-import type { ExtensionHost } from '../../../../server/extensions.ts'
 import { groupAlive } from '../../../../lib/process-group.ts'
-import { removeTemp, temp, until } from '../../../../test/helpers.ts'
+import { removeTemp, temp, until, createTestExtensionHost } from '../../../../test/helpers.ts'
 
 // A managed Mac's Chrome dropped its CDP pipe seconds after each first page and kept running; every call launched
 // another one, each failed context close raised a notice, and the dropped browsers piled up until the host exited.
@@ -19,14 +18,14 @@ it('kills a browser that drops its connection and keeps running, without a notic
   vi.stubEnv('DROPPING_CHROME_PID', pidFile)
   const closers: (() => Promise<void>)[] = []
   const notices: string[] = []
-  const host = {
+  const host = createTestExtensionHost({
     home: join(directory, 'home'),
     projectRoot: directory,
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     notice: (message: string) => notices.push(message),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const screenshot = browserExtension(host).tools!.find((tool) => tool.name === 'screenshot')!
   const api = { output() {} } as unknown as ToolExecutionApi
   let pid: number | undefined
@@ -55,14 +54,14 @@ it('times out a hung step, closes its page and keeps later calls working', async
   vi.stubEnv('ULTIMATE_CHROMIUM', slowChrome)
   const closers: (() => Promise<void>)[] = []
   const notices: string[] = []
-  const host = {
+  const host = createTestExtensionHost({
     home: join(directory, 'home'),
     projectRoot: directory,
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     notice: (message: string) => notices.push(message),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const browser = browserExtension(host).tools!.find((tool) => tool.name === 'browser')!
   const api = { output() {} } as unknown as ToolExecutionApi
   const url = 'data:text/html,<title>Hang</title>'
@@ -100,13 +99,13 @@ it('marks the page as driven without a page error from a sandboxed frame', async
     ),
   )
   await new Promise<void>((done) => page.listen(0, '127.0.0.1', done))
-  const host = {
+  const host = createTestExtensionHost({
     home: join(directory, 'home'),
     projectRoot: directory,
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const browser = browserExtension(host).tools!.find((tool) => tool.name === 'browser')!
   const api = { output() {} } as unknown as ToolExecutionApi
   try {
@@ -134,13 +133,13 @@ it('marks the page as driven without a page error from a sandboxed frame', async
 it('drives the page at the given viewport width and height', async () => {
   const directory = await temp('ultimate-browser-viewport-')
   const closers: (() => Promise<void>)[] = []
-  const host = {
+  const host = createTestExtensionHost({
     home: join(directory, 'home'),
     projectRoot: directory,
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const browser = browserExtension(host).tools!.find((tool) => tool.name === 'browser')!
   const api = { output() {} } as unknown as ToolExecutionApi
   try {
@@ -168,13 +167,13 @@ it('drives the page at the given viewport width and height', async () => {
 it('names the failure before the console errors', async () => {
   const directory = await temp('ultimate-browser-failure-')
   const closers: (() => Promise<void>)[] = []
-  const host = {
+  const host = createTestExtensionHost({
     home: join(directory, 'home'),
     projectRoot: directory,
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const browser = browserExtension(host).tools!.find((tool) => tool.name === 'browser')!
   const api = { output() {} } as unknown as ToolExecutionApi
   try {
@@ -202,13 +201,13 @@ it('names the failure before the console errors', async () => {
 it('names each match of an ambiguous selector by role and name, and suggests scoping it', async () => {
   const directory = await temp('ultimate-browser-strict-')
   const closers: (() => Promise<void>)[] = []
-  const host = {
+  const host = createTestExtensionHost({
     home: join(directory, 'home'),
     projectRoot: directory,
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const browser = browserExtension(host).tools!.find((tool) => tool.name === 'browser')!
   const api = { output() {} } as unknown as ToolExecutionApi
   const wide = 'x'.repeat(400)
@@ -227,10 +226,61 @@ it('names each match of an ambiguous selector by role and name, and suggests sco
     expect(text).toContain('matches 2 elements')
     expect(text).toContain('1) button "Save"')
     expect(text).toContain('2) button "Save draft"')
-    expect(text).toContain('Scope it')
+    expect(text).toContain('scope it')
     expect(text).not.toContain(wide)
+    // Agents retried the bare selector; each match now carries a selector that picks it.
+    const picked = JSON.parse(
+      text.split('2) button "Save draft": Save: ')[1].split('\n')[0],
+    ) as string
+    const clicked = await browser.execute(
+      {
+        url: `data:text/html,<button onclick="document.title='first'">Save</button><button aria-label="Save draft" onclick="document.title='second'">Save</button>`,
+        steps: [{ click: picked }, { eval: 'document.title' }],
+        screenshot: false,
+      },
+      api,
+      context,
+    )
+    expect((clicked.output as { text: string }[])[0].text).toContain('Step 2: OK "second"')
   } finally {
     for (const close of closers) await close()
+    await removeTemp(directory)
+  }
+})
+
+// An eval cut off by a reload failed with Playwright's bare "Execution context was destroyed", and agents retried it.
+it('says an eval lost to a reload and points to until', async () => {
+  const directory = await temp('ultimate-browser-reload-')
+  const closers: (() => Promise<void>)[] = []
+  const page = createServer((_request, response) => response.end('<p>page</p>'))
+  await new Promise<void>((done) => page.listen(0, '127.0.0.1', done))
+  const host = createTestExtensionHost({
+    home: join(directory, 'home'),
+    projectRoot: directory,
+    resource: <T>(_name: string, create: () => T) => create(),
+    onClose: (close: () => Promise<void>) => closers.push(close),
+    system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
+  })
+  const browser = browserExtension(host).tools!.find((tool) => tool.name === 'browser')!
+  const api = { output() {} } as unknown as ToolExecutionApi
+  try {
+    const { port } = page.address() as { port: number }
+    const result = await browser.execute(
+      {
+        url: `http://127.0.0.1:${port}/`,
+        steps: [{ eval: 'new Promise(() => location.reload())' }],
+        screenshot: false,
+      },
+      api,
+      context,
+    )
+    expect(result.isError).toBe(true)
+    const text = (result.output as { text: string }[])[0].text
+    expect(text).toContain('The page reloaded or navigated while this eval ran')
+    expect(text).toContain('until step')
+  } finally {
+    for (const close of closers) await close()
+    await new Promise((done) => page.close(done))
     await removeTemp(directory)
   }
 })
@@ -238,14 +288,14 @@ it('names each match of an ambiguous selector by role and name, and suggests sco
 it('saves screenshots at the given path, relative to the conversation cwd, creating parents', async () => {
   const directory = await temp('ultimate-browser-path-')
   const closers: (() => Promise<void>)[] = []
-  const host = {
+  const host = createTestExtensionHost({
     images: await createNodePhotonImages(),
     home: join(directory, 'home'),
     projectRoot: join(directory, 'project'),
     resource: <T>(_name: string, create: () => T) => create(),
     onClose: (close: () => Promise<void>) => closers.push(close),
     system: () => ({ process: { url: 'http://127.0.0.1:1/' } }),
-  } as unknown as ExtensionHost
+  })
   const tools = new Map(browserExtension(host).tools!.map((tool) => [tool.name, tool]))
   const cwd = join(directory, 'worktree')
   const api = (env = true) =>

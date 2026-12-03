@@ -15,7 +15,6 @@ import {
   toolRenderers,
   linkRenderers,
   inlineCodeRenderers,
-  panelBadges,
   codeBlockRenderers,
   messageItems,
   composerRenderers,
@@ -263,6 +262,33 @@ describe('web extension registry', () => {
     ])
   })
 
+  it("applies the user's shortcuts and keeps each command's own keys", () => {
+    const base = [
+      { id: 'core.rebound', title: 'Rebound', keys: 'mod+b', extension: 'core', run() {} },
+      { id: 'core.off', title: 'Off', keys: 'mod+alt+b', extension: 'core', run() {} },
+      { id: 'core.added', title: 'Added', extension: 'core', run() {} },
+      { id: 'core.kept', title: 'Kept', keys: 'mod+k', extension: 'core', run() {} },
+    ]
+    const shortcuts = {
+      'core.rebound': 'mod+shift+s',
+      'core.off': null,
+      'core.added': 'mod+j',
+      'nobody.has.this': 'mod+u',
+    }
+    expect(
+      commandItems([], base, shortcuts).map(({ id, keys, defaultKeys }) => ({
+        id,
+        keys,
+        defaultKeys,
+      })),
+    ).toEqual([
+      { id: 'core.rebound', keys: 'mod+shift+s', defaultKeys: 'mod+b' },
+      { id: 'core.off', keys: undefined, defaultKeys: 'mod+alt+b' },
+      { id: 'core.added', keys: 'mod+j', defaultKeys: undefined },
+      { id: 'core.kept', keys: 'mod+k', defaultKeys: 'mod+k' },
+    ])
+  })
+
   it('resolves renderers and panels across facets', async () => {
     const First = component('first')
     const Second = component('second')
@@ -276,7 +302,6 @@ describe('web extension registry', () => {
           codeBlocks: { mermaid: First },
           entries: { 'pi.user': First },
           panels: [{ id: 'info', title: 'Info', component: First, order: 2 }],
-          panelBadges: { tasks: First },
           documents: [
             { kind: 'ultimate.plan', title: 'Plan', component: First },
             { kind: 'a.notes', title: 'Notes', component: First },
@@ -290,7 +315,6 @@ describe('web extension registry', () => {
           codeBlocks: { mermaid: Second, dot: Second },
           entries: { 'pi.compaction': Second, 'pi.user': Second },
           panels: [{ id: 'tasks', title: 'Tasks', component: Second, order: 1 }],
-          panelBadges: { tasks: Second },
           documents: [{ kind: 'ultimate.plan', title: 'My plan', component: Second }],
         }),
     })
@@ -313,12 +337,6 @@ describe('web extension registry', () => {
       { extension: 'a', version: 1, component: First },
       { extension: 'b', version: 1, component: Second },
     ])
-    // Any extension can badge any panel's tab, its own or another's.
-    expect(panelBadges(records, 'tasks')).toEqual([
-      { extension: 'a', version: 1, component: First },
-      { extension: 'b', version: 1, component: Second },
-    ])
-    expect(panelBadges(records, 'info')).toEqual([])
     // Entry renderers compose instead of replacing each other: all of them, in folder order.
     expect(entryRenderers(records, 'pi.user').map((renderer) => renderer.extension)).toEqual([
       'a',

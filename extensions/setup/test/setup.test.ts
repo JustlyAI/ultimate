@@ -8,6 +8,8 @@ import type { SetupIssue } from '../refs.ts'
 import { git } from '../../../lib/git.ts'
 import { writeSecret } from '../../secrets/store.ts'
 import { removeTemps, temp } from '../../../test/helpers.ts'
+import { HealthApi } from '../../health/api.ts'
+import { sanitize } from '../../health/store.ts'
 
 afterEach(removeTemps)
 
@@ -117,6 +119,7 @@ async function checkHost(options: { logins: string[]; oauth?: string[]; openaiBa
     }),
     want: () => undefined,
     harness: () => ({ snapshot: async () => undefined }),
+    resource: <T>(_key: string, create: () => T) => create(),
   } as unknown as Parameters<typeof check>[0]
 }
 
@@ -172,9 +175,9 @@ it("lets a provider's configured auth stand in for the secret that names it", as
   })
 })
 
-it("lets an openai API key stand in for voice's OPENAI_API_KEY, but not an OAuth login", async () => {
-  const voice = {
-    name: 'voice',
+it("lets an openai API key stand in for dictation's OPENAI_API_KEY, but not an OAuth login", async () => {
+  const dictation = {
+    name: 'dictation',
     enabled: true,
     layer: 'user',
     server: {
@@ -188,7 +191,7 @@ it("lets an openai API key stand in for voice's OPENAI_API_KEY, but not an OAuth
   const secrets = async (options: Parameters<typeof checkHost>[0], stored?: string) => {
     const host = await checkHost(options)
     if (stored) await writeSecret(host.userHome, 'OPENAI_API_KEY', stored)
-    const issues = await check({ ...host, extensions: () => [voice] as never })
+    const issues = await check({ ...host, extensions: () => [dictation] as never })
     return issues.find((issue) => issue.area === 'Secrets')?.status
   }
   expect(await secrets({ logins: [] }, 'sk-stored')).toBe('ok')
@@ -202,8 +205,8 @@ it("lets an openai API key stand in for voice's OPENAI_API_KEY, but not an OAuth
 
 it('warns only about the login on a fresh install, and offers default-on secrets as optional', async () => {
   const host = await checkHost({ logins: [] })
-  const voice = {
-    name: 'voice',
+  const dictation = {
+    name: 'dictation',
     enabled: true,
     layer: 'default',
     server: {
@@ -214,18 +217,18 @@ it('warns only about the login on a fresh install, and offers default-on secrets
       secrets: [{ name: 'OPENAI_API_KEY', description: '' }],
     },
   }
-  const issues = await check({ ...host, extensions: () => [voice] as never })
+  const issues = await check({ ...host, extensions: () => [dictation] as never })
   expect(issues.filter((issue) => issue.status === 'warn').map((issue) => issue.area)).toEqual([
     'Login',
   ])
   expect(issues.find((issue) => issue.area === 'Secrets')).toMatchObject({
     status: 'info',
-    summary: 'optional: OPENAI_API_KEY for voice',
+    summary: 'optional: OPENAI_API_KEY for dictation',
   })
   // The user turned it on: its missing key is a real problem again.
   const chosen = await check({
     ...host,
-    extensions: () => [{ ...voice, layer: 'user' }] as never,
+    extensions: () => [{ ...dictation, layer: 'user' }] as never,
   })
   expect(chosen.find((issue) => issue.area === 'Secrets')?.status).toBe('warn')
 })
@@ -274,6 +277,32 @@ it('warns when a modelFamilies setting is invalid, since its families then fall 
       ),
     }),
   ])
+})
+
+it('names a stalled model without blaming the login', async () => {
+  const host = await checkHost({ logins: ['openrouter', 'openai-codex'] })
+  const providers = async () => [
+    {
+      provider: 'anthropic',
+      state: 'failing',
+      cause: 'transient',
+      error: sanitize(
+        'Model stream stalled: anthropic/claude-opus-5-5 sent nothing for 300 s',
+        'anthropic/claude-opus-5-5',
+      ),
+    },
+  ]
+  const issues = await check({
+    ...host,
+    want: ((api: unknown) => (api === HealthApi ? { providers } : undefined)) as never,
+  })
+  const issue = issues.find((candidate) => candidate.area === 'Providers')!
+  expect(issue).toMatchObject({
+    status: 'warn',
+    summary: 'anthropic ✗ stalled anthropic/claude-opus-5-5',
+    impact: expect.stringContaining('with no login error'),
+  })
+  expect(issue.fix).toBeUndefined()
 })
 
 it('has no agent warning once the pinned provider has a login', async () => {
@@ -340,7 +369,7 @@ it('warns while the project setup is undecided, without judging the settings it 
     expect.objectContaining({
       area: 'Project setup',
       status: 'warn',
-      fix: { label: 'Decide', command: 'onboarding.extensions' },
+      fix: { label: 'Decide', command: 'manager.open' },
     }),
   ])
   expect(await areas(true)).toEqual([

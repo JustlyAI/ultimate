@@ -22,16 +22,20 @@ import { HOME } from '../sdk/registry.ts'
 
 export function Shortcut(props: { keys: string }) {
   return (
-    <span class="flex items-center gap-1">
-      <For each={formatKeys(props.keys)}>
-        {(chord) => (
-          <KbdGroup>
-            <For each={chord}>{(key) => <Kbd>{key}</Kbd>}</For>
-          </KbdGroup>
-        )}
-      </For>
-    </span>
+    <KbdGroup>
+      <For each={formatKeys(props.keys)}>{(key) => <Kbd>{key}</Kbd>}</For>
+    </KbdGroup>
   )
+}
+
+export function useCommandKeys() {
+  const commands = useCommands()
+  return (id: string) => commands().find((command) => command.id === id)?.keys
+}
+
+export function CommandKeys(props: { command: string }) {
+  const keysOf = useCommandKeys()
+  return <Show when={keysOf(props.command)}>{(keys) => <Shortcut keys={keys()} />}</Show>
 }
 
 export function CommandPalette() {
@@ -57,6 +61,7 @@ export function CommandPalette() {
       <DialogContent
         backdropClass="data-ending-style:transition-none"
         class="top-[18%] translate-y-0 gap-0 overflow-hidden p-0 font-mono data-ending-style:transition-none sm:max-w-xl"
+        data-showme-dismiss
         showCloseButton={false}
       >
         <DialogTitle class="sr-only">Command Palette</DialogTitle>

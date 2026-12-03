@@ -24,35 +24,56 @@ of several slices gets one A/B on its final head, not one per slice.
   `~/Projects/ultimate` (`git cat-file -t <sha>` there): worktree commits are.
 - **Baseline:** its parent on main. Earlier runs of the same baseline count only when they ran on the same
   scenario sha (the run's `scenario@<sha>` in `pnpm eval report`); otherwise run both sides fresh. Name the run ids.
-- **Scenario:** one that reaches the changed path. `recipe-v2` covers turn flow and landing; `recipe-tell` runs a
-  cross-project tell between two instances, for tell and routing changes; `recipe-reminder` covers automations.
+- **Scenario:** one that reaches the changed path. A passing scenario proves only the path it ran: wave 3's
+  `recipe-v2` passed 4/4 without reaching an assessment; only `recipe-ambiguous` did (#1219222).
+  - `recipe-v2`: turn flow, routing and landing, on small changes only.
+  - `recipe-ambiguous`: assessments, @ultimate's picks and question cards.
+  - `recipe-reminder`: automations.
+  - `recipe-tell`: cross-project tells between two instances.
+  - Preview rounds, scouts and workers: no scenario reaches them. Prove the change with a focused test or live check
+    instead, and say "not exercised" for the A/B.
+
   Neither commit can run a codemode-only setup: overlays refuse `tools` (#922972).
+
 - A head that moves after the A/B (review fixes) keeps the A/B when the new commits do not touch what it exercised;
   say so in the report.
 
 ## 2. Ask ultimate-eval (only @ultimate)
 
 A coordinator sends @ultimate the two shas, a few lines on what changed, and what to watch; @ultimate relays it.
-@ultimate, in one codemode call:
+@ultimate, in one codemode call, resolves both shas in the host clone (an unambiguous abbreviation expands to the full
+sha; a ref that does not resolve stops the relay before anything is sent) and sends the tell:
 
 ```js
+const sha = async (ref) => {
+  const r = await tools.bash({
+    command: `git -C ~/Projects/ultimate rev-parse --verify '${ref}^{commit}'`,
+  })
+  if (r.exitCode !== 0)
+    throw new Error(`${ref} is not a commit in ~/Projects/ultimate: ${r.output}`)
+  return r.output.trim()
+}
+const head = await sha('<sha under test>')
+const base = await sha('<baseline sha>')
 const text = `Request from Ultimate's @ultimate (A/B before a core change lands). A/B on ~/Projects/ultimate:
-- Under test: <full sha> (<one line on the change>).
-- Baseline: <full sha> (main).
-- recipe-v2, default setup, --repeat 2 each. For a change to automations or message routing, add (or use instead)
-  --scenario recipe-reminder: it creates a reminder automation, checks it fires and reaches the user, and scores
-  unanswered and duplicate board messages (about 3 min and $0.50 a run).
-Reply with the run ids and their results when they are done.`
-await tools.tell({ project: 'ultimate-eval', text })
+- Under test: ${head} (<one line on the change>).
+- Baseline: ${base} (main).
+- --scenario <the scenario from step 1>, default setup, --repeat 2 each.
+When they are done, tell the run ids and their results back to Ultimate's @ultimate.`
+return { head, base, receipt: await tools.tell({ project: 'ultimate-eval', text }) }
 ```
 
-Then end the turn. The reply is the wait: ultimate-eval's "started" answer arrives as a note, the sidebar shows
-`waits on ultimate-eval · run 2/4`, and the result wakes you once (four runs take about 25 minutes). If ultimate-eval
-cannot answer (not running, its work dropped), a failed reply wakes you with the cause.
+Only once the script has returned the `{ message, delivered }` receipt, tell the branch that the A/B is relayed,
+citing both full shas and the receipt ids. Never say "relayed" before that: a failed or unsent tell then reads as
+sent.
+
+Then end the turn. The tell is one-way: the result arrives later as ultimate-eval's own `tell` (four runs take about 25
+minutes). Nothing wakes you when its run dies before telling: when the next relevant input finds
+no result after about an hour, read the run files (step 3) and `pnpm eval ab --status <label>` there yourself.
 
 ## 3. Read the results
 
-Check the reply against the run files: list the newest runs and read each `result.json`:
+Check its tell against the run files: list the newest runs and read each `result.json`:
 
 ```sh
 cd ~/Projects/ultimate-eval/runs && ls -d 2026* | tail -6

@@ -1,5 +1,5 @@
-import { deadline } from '../../../lib/timers.ts'
-import type { Cancel } from '../../../lib/timers.ts'
+import { deadline } from '../../../lib/timers.shared.ts'
+import type { Cancel } from '../../../lib/timers.shared.ts'
 
 const nearBottomPx = 70
 const keyScrollStartsWithinMs = 250
@@ -105,6 +105,7 @@ export function follow(scroll: HTMLElement, content: HTMLElement, changed: () =>
     atBottom: () => atBottom,
     left,
     place,
+    selecting,
     stop: () => report({ following: false }),
     toBottom: (instant = false) => {
       report({ following: true })

@@ -42,8 +42,9 @@ import {
   writerNow,
   writingAs,
 } from '@/sdk/solid'
-import { DEFAULT_FAMILY, RECOMMENDED_MODELS } from '../../lib/families.ts'
-import { nextTurn } from '../../lib/timers.ts'
+import { DEFAULT_FAMILY, RECOMMENDED_MODELS } from '../../lib/families.shared.ts'
+import { nextTurn } from '../../lib/timers.shared.ts'
+import { Line, useDescribed } from '../manager/ui.solid.tsx'
 import { SetDefaultAction } from '../models/refs.ts'
 import {
   modelDialogs,
@@ -53,8 +54,7 @@ import {
   usePicks,
 } from '../models/ui.solid.tsx'
 import type { Isolation } from '../workspaces/refs.ts'
-import { extensionChoices, extensionOptions, offeredNames } from './choices.ts'
-import { Line, useDescribed } from './parts.solid.tsx'
+import { extensionChoices, extensionOptions, offeredNames } from './choices.web.ts'
 import { FirstRunDoneAction } from './refs.ts'
 import type { OnboardingStatus as Status } from './refs.ts'
 
@@ -155,6 +155,7 @@ export function FirstRun(props: {
       <DialogContent
         inline
         class="gap-5 sm:max-w-xl"
+        data-showme-dismiss
         ref={body}
         showCloseButton={false}
         initialFocus={() => {

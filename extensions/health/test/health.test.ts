@@ -7,11 +7,17 @@ import { HealthApi } from '../api.ts'
 import { actions as models } from '../../models/server.ts'
 import type { ActionContext } from '../../../server/actions.ts'
 import { failureKind, healthPath, merge, readHealth, record, sanitize, state } from '../store.ts'
-import type { ExtensionHost } from '../../../server/extensions.ts'
 import { prepareHarness } from '../../../server/harness.ts'
 import { LoginChanged } from '../../models/api.ts'
 import { Changed as HealthChanged } from '../refs.ts'
-import { apis, eventHost, removeTemps, temp, until } from '../../../test/helpers.ts'
+import {
+  apis,
+  eventHost,
+  removeTemps,
+  temp,
+  until,
+  createTestExtensionHost,
+} from '../../../test/helpers.ts'
 
 afterEach(removeTemps)
 
@@ -51,6 +57,27 @@ it('reports a 402 streak as a billing failure, not a broken login', async () => 
   expect(await readHealth(home, NOW + 4)).toMatchObject([
     { provider: 'p', state: 'failing', cause: 'billing', error: '402' },
   ])
+})
+
+it('keeps a 402 billing outage as billing when followed by a 429 or transient error', async () => {
+  const dir = await temp()
+  await record(dir, 'p', { lastOk: NOW })
+  for (let i = 1; i <= 3; i++) await record(dir, 'p', { lastFail: NOW + i, error: '402' })
+  await record(dir, 'p', { lastFail: NOW + 4, error: '429 rate_limit_error' })
+  expect(await readHealth(dir, NOW + 5)).toMatchObject([
+    { provider: 'p', state: 'failing', cause: 'billing' },
+  ])
+
+  await record(dir, 'p', { lastFail: NOW + 6, error: 'ETIMEDOUT' })
+  expect(await readHealth(dir, NOW + 7)).toMatchObject([
+    { provider: 'p', state: 'failing', cause: 'billing' },
+  ])
+
+  await record(dir, 'p', { lastOk: NOW + 8 })
+  await record(dir, 'p', { lastFail: NOW + 9, error: 'ETIMEDOUT' })
+  await record(dir, 'p', { lastFail: NOW + 10, error: 'ETIMEDOUT' })
+  await record(dir, 'p', { lastFail: NOW + 11, error: '402' })
+  expect(await readHealth(dir, NOW + 12)).toMatchObject([{ provider: 'p', state: 'ok' }])
 })
 
 it('never counts a refused request toward a failing streak', async () => {
@@ -160,6 +187,17 @@ it('summarises errors to a status, error codes and known keywords', () => {
   expect(sanitize('429 rate_limit_error: Too many requests')).toBe('429 rate_limit_error')
   expect(sanitize('Request failed with status 401: Unauthorized')).toBe('401 unauthorized')
   expect(sanitize('fetch failed: ECONNREFUSED 127.0.0.1:443')).toBe('ECONNREFUSED')
+  // A stall keeps the model that went silent, named by the response, and stays the same when read back.
+  const model = 'anthropic/claude-opus-5-5'
+  const stall = sanitize(`Model stream stalled: ${model} sent nothing for 300 s`, model)
+  expect(stall).toBe(`stalled ${model}`)
+  expect(sanitize(stall, model)).toBe(stall)
+  expect(failureKind(stall)).toBe('transient')
+  // Provider text that only looks like a stall keeps nothing but its codes.
+  expect(sanitize('stalled sk-example-secret: status 401', model)).toBe('401')
+  expect(failureKind('stalled sk-example-secret: status 401')).toBe('auth')
+  expect(sanitize('stalled gateway.example/sk-example-secret', model)).toBe('request failed')
+  expect(sanitize(`Model stream stalled: ${model} sent nothing for 300 s`)).toBe('request failed')
   expect(sanitize('Something odd happened')).toBe('request failed')
   expect(sanitize('a_b_c '.repeat(300))).toBe('request failed')
 })
@@ -217,6 +255,14 @@ it('records real responses in the machine’s health file, merging concurrent wr
     { provider: 'openai', state: 'ok', lastOk: NOW },
   ])
   expect(await readFile(healthPath(home), 'utf8')).not.toContain('sk-live')
+
+  // A real stall names the model of the response that stalled, and survives a write and a read.
+  const stalled = responseEntry(
+    message('error', 'Model stream stalled: anthropic/claude-opus-5-5 sent nothing for 300 s'),
+    NOW + 2,
+  )!
+  await record(home, 'anthropic', stalled, 'claude-opus-5-5')
+  expect((await readHealth(home))[0].error).toBe('stalled anthropic/claude-opus-5-5')
 })
 
 it('reads only providers with a login here, so a removed login leaves no stale failure', async () => {
@@ -224,15 +270,17 @@ it('reads only providers with a login here, so a removed login leaves no stale f
   await record(home, 'openai', { lastFail: NOW, error: 'invalid_grant' })
   await record(home, 'openai-codex', { lastOk: NOW })
   const services = apis()
-  healthExtension({
-    ...services,
-    faux: fauxProvider(),
-    userHome: home,
-    modelRuntime: {
-      getProviderAuthStatus: (provider: string) => ({ configured: provider === 'openai-codex' }),
-    },
-    react: () => {},
-  } as unknown as ExtensionHost)
+  healthExtension(
+    createTestExtensionHost({
+      ...services,
+      userHome: home,
+      modelRuntime: {
+        getProviderAuthStatus: (provider: string) => ({ configured: provider === 'openai-codex' }),
+      },
+      react: () => {},
+      onOpen: () => {},
+    }),
+  )
   const providers = await services.need(HealthApi).providers()
   expect(providers.map((entry) => [entry.provider, entry.state])).toEqual([['openai-codex', 'ok']])
 })
@@ -251,15 +299,15 @@ it("Ultimate's logout resets the provider's health through models.login-changed"
   try {
     const events = eventHost(() => opened.harness, 'health')
     const logouts: string[] = []
-    const host = {
+    const host = createTestExtensionHost({
       userHome: home,
-      faux: fauxProvider(),
-      ...apis(),
+      ...apis(new Map([['automations', { matched: async () => {} }]])),
       harness: () => opened.harness,
       emit: events.emit,
       react: events.react,
+      onOpen: () => {},
       modelRuntime: { logout: async (provider: string) => void logouts.push(provider) },
-    } as unknown as ExtensionHost
+    })
     healthExtension(host)
     await events.start()
     await models.logout({ provider: 'anthropic' }, { host } as ActionContext)

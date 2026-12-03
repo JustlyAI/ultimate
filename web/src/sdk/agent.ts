@@ -7,7 +7,7 @@ type ActResult = Awaited<ReturnType<UiAgent['act']>>
 
 export const isRef = (name: string) => /^c\d+$/.test(name)
 
-const fold = (text: string) =>
+export const agentNameKey = (text: string) =>
   text.normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase()
 
 export function createUiAgent() {
@@ -22,13 +22,17 @@ export function createUiAgent() {
         : undefined
     }
     const found = await bridge().query({ text: name })
+    const key = agentNameKey(name)
     const exact = Array.isArray(found)
-      ? found.filter((item) => !item.offPage && item.label && fold(item.label) === fold(name))
+      ? found.filter((item) => !item.offPage && item.label && agentNameKey(item.label) === key)
       : []
     return exact.length === 1 ? exact[0] : undefined
   }
 
-  async function act({ steps }: Parameters<UiAgent['act']>[0]) {
+  async function act(
+    { steps }: Parameters<UiAgent['act']>[0],
+    options?: Parameters<UiAgent['act']>[1],
+  ) {
     const done: ActResult['steps'] = []
     const appeared = new Set<string>()
     let values: ActResult['values'] = {}
@@ -36,12 +40,14 @@ export function createUiAgent() {
     const touched = new Set<string>()
     let error: ActResult['error']
     for (const [index, step] of steps.entries()) {
+      options?.signal?.throwIfAborted()
       const found = await named(step.ref)
+      options?.signal?.throwIfAborted()
       if (!found && isRef(step.ref)) {
         error = { step: index, message: `No component ${step.ref} on the page.` }
         break
       }
-      const one = await bridge().act({ steps: [{ ...step, ref: found?.ref ?? step.ref }] })
+      const one = await bridge().act({ steps: [{ ...step, ref: found?.ref ?? step.ref }] }, options)
       done.push(...one.steps.map((item) => ({ ...item, step: index })))
       for (const item of one.appeared) appeared.add(item.ref)
       values = one.values

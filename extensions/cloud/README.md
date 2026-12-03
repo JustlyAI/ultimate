@@ -33,7 +33,7 @@ must never replace the owner's backups, so on the satellite set, in user setting
 
 Its backups then refuse before uploading anything, forced or not, for agents, Dream and the status line alike; the
 status line shows `satellite · no backups` with no backup buttons. The satellite still reads the register, so it
-reaches the owner (answers to its `tell`s included).
+reaches the owner (its `tell`s included).
 
 A satellite never commits a backup, so the register holds no tailnet address for it. Machines that reach it name its
 address in the general `remotes` user setting ([Discovery and settings](../../docs/settings.md)), which is asked
@@ -46,7 +46,7 @@ the new chapter's first backup after it; missing, off, local-only or satellite c
 
 ## Cloud backups
 
-The Worker lives in the private repository `HazAT/ultimate-fleet` and is deployed from there. Every `/sync/*` route
+The Worker lives in its own repository and is deployed from there. Every `/sync/*` route
 needs `Authorization: Bearer <ULTIMATE_CLOUD_TOKEN>`; `<p>` is the SHA-256 hex of the project key:
 
 - `PUT|GET /sync/snapshots/<p>/<id>/<name>`: the encrypted objects of one backup (`snapshot.ts`).

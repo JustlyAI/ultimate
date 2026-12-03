@@ -24,8 +24,7 @@ vi.stubGlobal('matchMedia', () => ({
 }))
 
 import { App } from '../../web/src/app/App.solid.tsx'
-import { ReportedErrorCard } from '../../web/src/app/error-stack.solid.tsx'
-import { IconButton } from '../../web/src/app/header.solid.tsx'
+import { ExtensionErrors, ReportedErrorCard } from '../../web/src/app/error-stack.solid.tsx'
 import { PageBoundary } from '../../web/src/app/page-failure.solid.tsx'
 import { CommandPalette } from '../../web/src/app/palette.solid.tsx'
 import { Panels } from '../../web/src/app/shell.solid.tsx'
@@ -33,8 +32,7 @@ import { registry, store, uiState } from '../../web/src/sdk/client.ts'
 import { RenderedPoint } from '../../web/src/sdk/contribution.solid.tsx'
 import { definePoint, ErrorReport, provide } from '../../web/src/sdk/types.ts'
 import { writerNow } from '../../web/src/sdk/writer.ts'
-import { expectDistinctAgentNames } from './agent-names.ts'
-import { renderSolid } from './solid-dom-setup.ts'
+import { allowAgentNameCollisions, renderSolid } from './solid-dom-setup.ts'
 
 const agent = createAgent()
 
@@ -120,6 +118,11 @@ it('runs the command an agent picks in the palette, attributed to the agent', as
 })
 
 it('shows Agent with a warning when a surface throws', async () => {
+  allowAgentNameCollisions(
+    'ui-sdk registers each surface TooltipTrigger and its Button',
+    'Agent',
+    'Broken',
+  )
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const Broken = () => {
     throw new Error('surface broke')
@@ -145,33 +148,6 @@ it('shows Agent with a warning when a surface throws', async () => {
     'The Broken surface (broken) failed, so Agent shows: surface broke',
   )
   expect(store.getState().ui.surface).toEqual({ id: 'agent', title: 'Agent' })
-})
-
-it('opens a shell tooltip after 400 ms of hover and closes it when its trigger is pressed', async () => {
-  const pressed = vi.fn<() => void>()
-  const container = renderSolid(() => (
-    <IconButton label="Toggle drawer" onClick={pressed}>
-      i
-    </IconButton>
-  ))
-  const button = container.querySelector('button')!
-  const tip = document.getElementById(button.getAttribute('aria-describedby')!)!
-  vi.useFakeTimers()
-  for (const type of ['pointerover', 'pointerenter', 'pointermove'])
-    button.dispatchEvent(
-      new PointerEvent(type, { bubbles: type !== 'pointerenter', pointerType: 'mouse' }),
-    )
-  await vi.advanceTimersByTimeAsync(300)
-  expect(tip.hidden).toBe(true)
-  await vi.advanceTimersByTimeAsync(150)
-  expect(tip.hidden).toBe(false)
-  for (const type of ['pointerdown', 'pointerup'])
-    button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }))
-  button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
-  await vi.advanceTimersByTimeAsync(400)
-  vi.useRealTimers()
-  expect(pressed).toHaveBeenCalledOnce()
-  expect(tip.hidden).toBe(true)
 })
 
 it('nests rendered point providers around the core in discovery order', async () => {
@@ -220,6 +196,82 @@ it('renders one inline card for an error-report provider that throws, without re
   expect(container.querySelector('[data-extension-error="shown"]')?.textContent).toContain(
     'shown broke',
   )
+  await registry.setLoaders({})
+})
+
+it('hides a dismissed load error until its error changes', async () => {
+  const load = (error: string) =>
+    registry.setLoaders({
+      'extensions/flaky/web.solid.tsx': async () => {
+        throw new Error(error)
+      },
+    })
+  await load('first failure')
+  const container = renderSolid(() => <ExtensionErrors stack={document.createElement('div')} />)
+  const card = () => container.querySelector('[data-extension-error="flaky"]')?.textContent
+  flush()
+  await settle()
+  expect(card()).toContain('first failure')
+  const dismissed = await agent.act({
+    steps: [{ ref: 'Dismiss: flaky failed', action: 'press' }],
+  })
+  expect(dismissed.ok).toBe(true)
+  flush()
+  expect(card()).toBeUndefined()
+  await load('second failure')
+  flush()
+  expect(card()).toContain('second failure')
+  container.remove()
+  await registry.setLoaders({})
+})
+
+it('keeps a dismissed component error hidden while it rethrows the same message', async () => {
+  allowAgentNameCollisions('ui-sdk registers each surface TooltipTrigger and its Button', 'Agent')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const [failure, setFailure] = createSignal({ text: 'overlay broke' })
+  function BrokenOverlay() {
+    createEffect(
+      () => failure(),
+      ({ text }) => {
+        throw new Error(text)
+      },
+    )
+    return null
+  }
+  await registry.setLoaders({
+    'extensions/agent/web.solid.tsx': async () => ({
+      default: {
+        surfaces: [{ id: 'agent', title: 'Agent', icon: () => null, component: () => null }],
+      },
+    }),
+    'extensions/rethrowing/web.solid.tsx': async () => ({
+      default: { slots: { overlay: [BrokenOverlay] } },
+    }),
+  })
+  registry.receiveSystem()
+  const container = renderSolid(() => <App />)
+  const card = () => container.querySelector('[data-extension-error="rethrowing"]')?.textContent
+  flush()
+  await settle()
+  await vi.waitFor(() => expect(card()).toContain('overlay broke'))
+  await agent.act({ steps: [{ ref: 'Dismiss: rethrowing failed', action: 'press' }] })
+  flush()
+  expect(card()).toBeUndefined()
+  setFailure({ text: 'overlay broke' })
+  flush()
+  await settle()
+  expect(card()).toBeUndefined()
+  setFailure({ text: 'overlay broke again' })
+  flush()
+  await settle()
+  expect(card()).toContain('overlay broke again')
+  await agent.act({ steps: [{ ref: 'Dismiss: rethrowing failed', action: 'press' }] })
+  flush()
+  setFailure({ text: 'overlay broke' })
+  flush()
+  await settle()
+  expect(card()).toContain('overlay broke')
+  container.remove()
   await registry.setLoaders({})
 })
 
@@ -295,5 +347,4 @@ it('shows a reload card instead of halting when core page code throws', async ()
   flush()
   expect(container.querySelector('output')?.textContent).toBe('1')
   expect(agent.snapshot().some((entry) => entry.label === 'Reload page')).toBe(true)
-  await expectDistinctAgentNames(agent)
 })

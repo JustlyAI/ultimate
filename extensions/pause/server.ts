@@ -1,18 +1,18 @@
-import { parseConversationId } from '../../lib/ids.ts'
+import { parseConversationId } from '../../lib/ids.shared.ts'
 import type { ConversationId, Cursor, SubmissionId } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { onCommit } from '../../lib/commits.ts'
 import { defineDoc, LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { implementAction } from '../../lib/actions.ts'
-import { rebuiltOnOpen, inProcess, settled } from '../../lib/errors.ts'
-import { deadline } from '../../lib/timers.ts'
-import type { Cancel } from '../../lib/timers.ts'
+import { rebuiltOnOpen, inProcess, settled } from '../../lib/errors.shared.ts'
+import { deadline } from '../../lib/timers.shared.ts'
+import type { Cancel } from '../../lib/timers.shared.ts'
 import { rateLimited } from '../../lib/rate-limit.ts'
 import { Standing } from '../subagents/api.ts'
 import { PauseApi } from './api.ts'
-import { formatDuration } from '../../lib/format.ts'
-import { autoPlayMinutes } from './autoplay.ts'
+import { formatDuration } from '../../lib/format.shared.ts'
+import { autoPlayMinutes } from './autoplay.shared.ts'
 import { AutoPlayAction, PauseAction, PauseDoc, PlayAction, StateAction } from './refs.ts'
 import type {
   AutoPlayed,
@@ -23,10 +23,14 @@ import type {
   RateLimit,
   RunningTask,
 } from './refs.ts'
+import { checkpointEvery } from '../../shared/checkpoint.ts'
+import { hold, release } from '../../lib/harness-hold.ts'
+
+const HOLDER = 'pause'
 
 const State = defineDoc<PauseDocState>({
   kind: PauseDoc.kind,
-  checkpointWhen: () => false,
+  checkpointWhen: checkpointEvery(100),
   version: 1,
   scope: 'conversation',
   history: 'latest',
@@ -42,7 +46,7 @@ const sharedPauseFlag = (host: Pick<ExtensionHost, 'resource'>) =>
 
 function holdRetryDuringPublication(host: Host) {
   sharedPauseFlag(host).paused = true
-  host.harness().hold()
+  hold(host, HOLDER)
 }
 
 const read = async (host: Host) =>
@@ -63,8 +67,7 @@ function serializePause<T>(
 const HELD_WAIT_PHASES: Record<string, string[]> = {
   'ultimate.subagent-reporter': ['deliver'],
   'ultimate.automation-run': ['deliver'],
-  'board.delivery': ['deliver', 'reply'],
-  'board.settle': ['observe'],
+  'board.delivery': ['deliver'],
   'lineage.notify': ['wait'],
 }
 export const passive = (record: { kind: string; state: unknown }) => {
@@ -123,10 +126,9 @@ async function state(host: Host): Promise<PauseState> {
   }
 }
 
-// Pi upstream: @earendil-works/pi-durable@1.6.0 — patched Harness.hold()/release() keep the scheduler from starting tasks.
 async function holdAndRecordPause(host: Host, limit?: RateLimit) {
   const harness = host.harness()
-  harness.hold()
+  hold(host, HOLDER)
   sharedPauseFlag(host).paused = true
   await harness.commit(async (tx) => {
     const doc = await tx.doc(State, ROOT_CONVERSATION_ID)
@@ -246,8 +248,9 @@ async function holdRetryOrRelease(host: Host, limit: RateLimit) {
   try {
     await holdAndRecordPause(host, limit)
   } catch (error) {
-    sharedPauseFlag(host).paused = false
-    host.harness().release()
+    const { paused } = await read(host)
+    sharedPauseFlag(host).paused = paused
+    if (!paused) release(host, HOLDER)
     throw error
   }
   await writePauseLimitOnce(host, await read(host))
@@ -359,7 +362,7 @@ async function noteRunsThenRelease(host: Host, auto = false) {
   }, context)
   rearmAutoPlay(host, await read(host))
   sharedPauseFlag(host).paused = false
-  harness.release()
+  release(host, HOLDER)
   return state(host)
 }
 
@@ -371,7 +374,7 @@ export default function pauseExtension(host: Host) {
       const doc = await read(host)
       sharedPauseFlag(host).paused = doc.paused
       if (!doc.paused) return
-      host.harness().hold()
+      hold(host, HOLDER)
       rearmAutoPlay(host, doc)
       await writePauseLimitOnce(host, doc)
     })

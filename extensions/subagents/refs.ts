@@ -22,7 +22,7 @@ export type Definition = {
   source: Source
   model?: ModelRef
   thinking?: string
-  /** The model family its file names (lib/families.ts). */
+  /** The model family its file names (lib/families.shared.ts). */
   family?: string
   /** What it runs on once the families apply: its pin, its family, else the default. */
   runs?: { family?: string; model?: ModelRef; thinking?: string; via: 'pin' | 'family' }
@@ -32,6 +32,7 @@ export type Definition = {
   skills?: string[]
   isolate?: 'none' | 'worktree'
   resident?: boolean
+  chapters?: 'continue' | 'fresh'
   fast?: boolean
   summaries?: boolean
   /** Overlay files merged into it, in order; saving it writes an overlay, not a whole copy. */
@@ -73,6 +74,7 @@ export type DefinitionFields = {
   skills?: string[]
   isolate?: 'none' | 'worktree'
   resident?: boolean
+  chapters?: 'continue' | 'fresh'
   fast?: boolean
   summaries?: boolean
 }
@@ -92,10 +94,17 @@ export const Started = defineEvent<{
 }>('subagents.started')
 
 /**
- * What a `subagent start` child was started on: its model id (`gpt-6-astra`) and either the named definition (`agent`)
- * or whether it was made on the fly (`adhoc`).
+ * What a `subagent start` child was started on: its model id (`gpt-6-astra`) and `provider` (`openai-codex`; absent on
+ * runs recorded before it was stored), its thinking level, and either the named definition (`agent`) or whether it was
+ * made on the fly (`adhoc`).
  */
-export type Run = { model?: string; agent?: string; adhoc?: true }
+export type Run = {
+  model?: string
+  provider?: string
+  thinking?: string
+  agent?: string
+  adhoc?: true
+}
 /** `{ [conversationId]: Run }` of the children `subagent start` made, on conversation 1. */
 export const RunsDoc = docRef<Record<string, Run>>('subagents.runs')
 
@@ -104,6 +113,17 @@ export const StandingDoc = docRef<Record<string, ConversationId>>('ultimate.stan
 
 /** `{ name }` → the conversation id of standing agent `name`, created or refreshed from its definition. */
 export const StandingAction = actionRef<{ name: string }, ConversationId>('subagents', 'standing')
+/** `{ id }` → the active conversation continuing a closed-chapter conversation, created if needed. */
+export const ContinueAction = actionRef<{ id: ConversationId }, ConversationId>(
+  'subagents',
+  'continue',
+)
+/** `{ id }` → the closed chapter and title that hold `id`, or null. */
+export const ChapterOfAction = actionRef<
+  { id: ConversationId },
+  { chapter: string; title?: string } | null
+>('subagents', 'chapterOf')
+
 /** No arguments → every definition, the files that failed to parse, and the main agent's model and tools. */
 export const DefinitionsAction = actionRef<null, Discovery>('subagents', 'definitions')
 /** `{ name }` → the definition that applies to `name`, its source and path, the raw file, and the scopes with one. */
@@ -135,3 +155,10 @@ export const InstructionEntry = defineEntry<AgentOrigin>('subagents.instruction'
 
 /** Child report delivered to its parent. */
 export const ReportEntry = defineEntry<AgentOrigin>('subagents.report')
+
+/** A closed-chapter conversation's model-visible recap, the first entry of its continuation. */
+export const ContinuedEntry = defineEntry<{
+  chapter: string
+  from: ConversationId
+  title?: string
+}>('subagents.continued')

@@ -2,8 +2,8 @@ import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema'
 import { strEnum } from '../../lib/schema.ts'
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ConversationId, Tx } from '@earendil-works/pi-durable'
-import { formatAgo } from '../../lib/format.ts'
-import { openQuestion } from '../../lib/message-state.ts'
+import { formatAgo } from '../../lib/format.shared.ts'
+import { openQuestion } from '../../lib/message-state.shared.ts'
 import { Messages } from './api.ts'
 import { Standing } from '../subagents/api.ts'
 import type { Message } from './api.ts'
@@ -38,7 +38,7 @@ export const questionsParameter = arr(
   }),
   {
     description:
-      'With to: user, the decisions the message asks, shown as its answer card: choice (one option), multi (any), confirm (yes/no), text (typed), scale (min–max with end labels). The card adds "Something else…" and a note field itself.',
+      'The decisions you ask, shown as the answer card: choice (one option), multi (any), confirm (yes/no), text (typed), scale (min–max with end labels). The card adds "Something else…" and a note field itself.',
   },
 )
 
@@ -112,8 +112,9 @@ export const gist = (message: Pick<Message, 'text' | 'questions'>) => {
 }
 
 export async function openQuestionsNote(tx: Tx, conversationId: ConversationId, now: number) {
-  const canSettleEveryOpenQuestion =
-    (await tx.doc(Standing, ROOT_CONVERSATION_ID)).ultimate === conversationId
+  const standing = await tx.doc(Standing, ROOT_CONVERSATION_ID)
+  const canSettleEveryOpenQuestion = standing.ultimate === conversationId
+  const keepsOneCard = !Object.values(standing).includes(conversationId)
   const open = (await tx.doc(Messages, ROOT_CONVERSATION_ID)).messages.filter(
     (m) => openQuestion(m) && (canSettleEveryOpenQuestion || m.from === conversationId),
   )
@@ -126,7 +127,7 @@ export async function openQuestionsNote(tx: Tx, conversationId: ConversationId, 
     )
     .join(
       '\n',
-    )}${canSettleEveryOpenQuestion ? `\nWhen the user decides one in your chat, settle it with tools.action({extension: 'messages', action: 'settle', args: { messageId, text }}).` : ''}`
+    )}${canSettleEveryOpenQuestion ? `\nWhen the user decides one in your chat, settle it with tools.action({extension: 'messages', action: 'settle', args: { messageId, text }}).` : ''}${keepsOneCard ? '\nA new ask replaces it: put in what still needs their decision.' : ''}`
   const perInputCacheReminder = {
     kind: 'board.open',
     data: { ids: open.map((m) => m.id) },

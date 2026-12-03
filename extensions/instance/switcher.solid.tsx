@@ -9,22 +9,43 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu.solid.tsx'
 import { cn, useConversations, useExternal } from '@/sdk/solid'
-import { getPreviews, getShown, refetchPreviews, show, subscribe } from './previews.ts'
+import {
+  getPreviews,
+  getShown,
+  previewFrameUrl,
+  refetchPreviews,
+  show,
+  subscribe,
+} from './previews.web.ts'
 import type { Preview } from './refs.ts'
 
 const port = (url: string) => `:${new URL(url).port}`
+const previewValue = (preview: Preview) => `preview:${preview.id}`
 
 export function Switcher() {
   const previews = useExternal(getPreviews, subscribe)
-  const shown = useExternal(getShown, subscribe)
-  const running = () => previews()?.filter((preview) => preview.running) ?? []
-  const current = () => shown()?.preview
+  const current = useExternal(getShown, subscribe)
+  const running = () =>
+    (previews() ?? []).flatMap((preview) => {
+      const url = preview.running && previewFrameUrl(preview)
+      return url ? [{ preview, url }] : []
+    })
   const conversations = useConversations()
   const title = (preview: Preview) =>
     conversations().find((conversation) => conversation.id === preview.conversationId)?.title
   return (
     <Show when={running().length > 0}>
-      <DropdownMenu modal={false} onOpenChange={(open) => open && refetchPreviews()}>
+      <DropdownMenu
+        modal={false}
+        onAction={(value) => {
+          if (value === 'project') show(undefined)
+          else {
+            const item = running().find(({ preview }) => previewValue(preview) === value)
+            if (item) show(item.preview)
+          }
+        }}
+        onOpenChange={(open) => open && refetchPreviews()}
+      >
         <DropdownMenuTrigger
           aria-label="Switch to a preview"
           class={cn(
@@ -40,10 +61,10 @@ export function Switcher() {
               </span>
             }
           >
-            {(preview) => (
+            {(item) => (
               <>
-                <span class="size-1.5 rounded-full bg-brand" />#{preview().conversationId} ·{' '}
-                {port(preview().url)}
+                <span class="size-1.5 rounded-full bg-brand" />#{item().preview.conversationId} ·{' '}
+                {port(item().url)}
               </>
             )}
           </Show>
@@ -52,31 +73,31 @@ export function Switcher() {
         <DropdownMenuContent align="start" class="w-80">
           <DropdownMenuGroup>
             <DropdownMenuLabel class="px-2 pt-1 pb-1.5 section-label">Instances</DropdownMenuLabel>
-            <DropdownMenuItem class="gap-2 py-1.5" onSelect={() => show(undefined)}>
+            <DropdownMenuItem class="gap-2 py-1.5" value="project">
               <span class={cn('flex-1 text-[13px]', !current() && 'text-brand')}>This project</span>
               <span class="font-mono text-[11px] text-muted-foreground">{port(location.href)}</span>
             </DropdownMenuItem>
-            <For each={running()} keyed={(preview) => preview.id}>
-              {(preview) => (
+            <For each={running()} keyed={({ preview }) => preview.id}>
+              {(item) => (
                 <DropdownMenuItem
                   class="gap-2 py-1.5"
-                  data-instance={preview().id}
-                  label={`#${preview().conversationId} ${title(preview()) ?? ''}`.trim()}
-                  onSelect={() => show(preview())}
+                  data-instance={item().preview.id}
+                  label={`#${item().preview.conversationId} ${title(item().preview) ?? ''}`.trim()}
+                  value={previewValue(item().preview)}
                 >
                   <span
                     class={cn(
                       'min-w-0 flex-1 truncate text-[13px]',
-                      current()?.id === preview().id && 'text-brand',
+                      current()?.preview.id === item().preview.id && 'text-brand',
                     )}
                   >
-                    #{preview().conversationId}
-                    <Show when={title(preview())}>
+                    #{item().preview.conversationId}
+                    <Show when={title(item().preview)}>
                       {(name) => <span class="text-muted-foreground"> {name()}</span>}
                     </Show>
                   </span>
                   <span class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                    {port(preview().url)}
+                    {port(item().url)}
                   </span>
                 </DropdownMenuItem>
               )}

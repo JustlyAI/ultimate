@@ -27,7 +27,10 @@ afterEach(async () => {
 const step = (n: number) =>
   `## Step ${n}\n\n${'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(12)}\n\n- one\n- two\n- three`
 
-/** A branch asking two questions between long answers, another conversation, and a browser. */
+/**
+ * A branch asking a question between long answers, a second branch whose question is its newest entry (a branch keeps
+ * one open card, so the two come from two branches), another conversation, and a browser.
+ */
 async function setup() {
   const home = await temp('ultimate-question-reveal-')
   cleanup.push(() => removeTemp(home))
@@ -46,8 +49,7 @@ async function setup() {
       return fauxAssistantMessage(
         [
           fauxText(`Here is my assessment. ${'It weighs both ways. '.repeat(20)}`),
-          fauxToolCall('message', {
-            to: 'user',
+          fauxToolCall('ask', {
             text: `${last.content}: one decision before I go on.`,
             questions: [
               {
@@ -69,10 +71,11 @@ async function setup() {
   server.host.faux!.setResponses([route])
   const created = async () =>
     (await post(server, '/api/conversations', {})).data.id as ConversationId
-  const [branch, other] = [await created(), await created()]
-  // Started by another conversation, the branch may ask the user.
+  const [branch, late, other] = [await created(), await created(), await created()]
+  // Started by another conversation, the branches may ask the user.
   await server.harness.commit(async (tx) => {
     ;(await tx.doc(Started, branch)).by = other
+    ;(await tx.doc(Started, late)).by = other
   }, context)
   const say = async (id: number, content: string) =>
     (
@@ -82,8 +85,9 @@ async function setup() {
       )
     ).wait(context)
   // One question sits between long answers, far above the bottom the conversation opens at; the other is the newest.
-  for (const content of ['one', 'two', 'ask early', 'three', 'four', 'five', 'six', 'ask last'])
+  for (const content of ['one', 'two', 'ask early', 'three', 'four', 'five', 'six'])
     await say(branch, content)
+  for (const content of ['one', 'two', 'ask last']) await say(late, content)
   await say(other, 'hello')
   const log = () => server.harness.snapshot(Messages, ROOT_CONVERSATION_ID, context)
   const asked = (await log())!.messages.filter((message) => message.to === 'user')
@@ -99,14 +103,15 @@ async function setup() {
   return { server, branch, other, asked, browser }
 }
 
-/** How far a card's top sits below the strip's bottom, once both show. */
+/** How far a card's top sits below the pinned strip's bottom, or below the transcript's top on a phone, which pins no strip. */
 const gap = (page: Page, id: number) =>
   page.evaluate((message) => {
     const card = document.querySelector(`[data-message-outgoing="${message}"]`)
     const strip = document.querySelector('[data-ui="pinned-prompt"]')
-    return card && strip
-      ? card.getBoundingClientRect().top - strip.getBoundingClientRect().bottom
-      : Number.NaN
+    const top = strip
+      ? strip.getBoundingClientRect().bottom
+      : document.querySelector('[data-ui="transcript"]')?.parentElement?.getBoundingClientRect().top
+    return card && top !== undefined ? card.getBoundingClientRect().top - top : Number.NaN
   }, id)
 
 /**

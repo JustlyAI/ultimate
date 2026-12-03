@@ -1,6 +1,6 @@
 import { WifiOffIcon } from '@lucide/solid'
 import { renderEntry } from '@/sdk/solid'
-import { OfflineEntry } from './entries.ts'
+import { OfflineEntry } from './entries.shared.ts'
 
 export const Offline = renderEntry(OfflineEntry, (props) => (
   <p class="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">

@@ -1,10 +1,10 @@
-import { MessageSquareShare, TriangleAlert } from '@lucide/solid'
+import { MessageSquareShare, TriangleAlert, X } from '@lucide/solid'
 import { cn } from 'cn'
 import { Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Button } from '@/components/ui/button.solid.tsx'
 import { useSystem, writerNow, writingAs } from '../sdk/hooks.ts'
-import { fetchAssets, sourceFrames } from '../../../lib/source-frames.ts'
+import { fetchAssets, sourceFrames } from '../../../lib/source-frames.shared.ts'
 import { errorReport } from './error-report.ts'
 
 export type Report = { title: string; send: (report: string) => void }
@@ -18,6 +18,7 @@ export type ErrorCardProps = {
   variant?: 'inline' | 'block'
   class?: string
   report?: Report
+  dismiss?: () => void
 }
 
 export function ErrorCard(props: ErrorCardProps) {
@@ -94,6 +95,18 @@ function BlockErrorCard(props: ErrorCardProps) {
                 <MessageSquareShare aria-hidden="true" class="size-3.5" />
               </Button>
             )}
+          </Show>
+          <Show when={props.dismiss}>
+            <Button
+              aria-label={`Dismiss: ${props.extension} failed`}
+              class="-my-0.5 h-auto shrink-0 rounded p-0.5 font-normal text-muted-foreground transition-colors hover:text-foreground"
+              onClick={() => props.dismiss?.()}
+              size={null}
+              title="Dismiss"
+              variant={null}
+            >
+              <X aria-hidden="true" class="size-3.5" />
+            </Button>
           </Show>
         </div>
         <div class="mt-0.5 max-h-48 overflow-auto whitespace-pre text-muted-foreground">
