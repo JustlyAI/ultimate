@@ -182,11 +182,16 @@ export function diagnose(error: string, assistant?: AssistantMessage) {
       temporary: false,
     }
   const provider = /OAuth refresh failed for ([\w-]+)/i.exec(error)?.[1] ?? assistant?.provider
-  if (/OAuth refresh failed|invalid_grant/i.test(error))
-    return {
+  if (/OAuth refresh failed|invalid_grant/i.test(error)) {
+    const login = {
       hint: `Log in to ${provider ?? 'the provider'} again: ⌘K → Log in to a provider`,
       temporary: false,
     }
+    if (/invalid_grant|revoked|unauthorized/i.test(error)) return login
+    if (/\bfetch failed\b|\bETIMEDOUT\b/i.test(error) || NETWORK_ERROR.test(error))
+      return { temporary: true }
+    return login
+  }
   return {
     temporary:
       /^Incomplete Claude Code upstream response \(status (200|unknown),/.test(error) ||
