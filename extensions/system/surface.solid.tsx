@@ -79,7 +79,7 @@ function useStates() {
             ? ('subagent' as const)
             : ('other' as const),
       runState: overview()[id]?.runState,
-      busy: own?.ownerTaskId !== undefined ? own.busy : underway(id),
+      busy: underway(id) !== undefined,
       parked: parked()?.has(id) ?? false,
     }
     return {
@@ -111,7 +111,7 @@ function useLanes(currentRange: () => number, isLive: () => boolean) {
 function SystemHeading(props: { tabs: { id: string; title: string }[] }) {
   const controls = children(() => (
     <>
-      <span class="flex shrink-0 items-center gap-2 text-[13px] font-medium">
+      <span class="flex shrink-0 items-center gap-2 text-[0.8125rem] font-medium">
         <GanttChart class="size-4 text-muted-foreground" /> System
       </span>
       <Show when={props.tabs.length}>
@@ -194,15 +194,13 @@ function Lanes() {
   const list = () => lanes()?.data?.lanes ?? noLanes
   const states = createMemo(() => new Map(list().map((lane) => [lane.conversation, stateOf(lane)])))
   const running = () =>
-    list().filter(
-      (lane) => lane.runs.length && states().get(lane.conversation)?.state === 'running',
-    ).length
+    list().filter((lane) => states().get(lane.conversation)?.state === 'running').length
   const waits = () => [...states().values()].some((entry) => entry.state === 'waits')
   return (
     <main class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
       <section class="mx-auto max-w-6xl px-3 py-3 md:px-5">
         <div class="rounded-lg border border-border/70 bg-card/40">
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 px-3 py-2 font-mono text-[11px] text-muted-foreground">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 px-3 py-2 font-mono text-[0.6875rem] text-muted-foreground">
             <span class="section-label">Agents</span>
             <span class="flex items-center gap-1.5" data-running={running()}>
               <span class={cn(dot, 'bg-brand', running() > 0 && 'animate-pulse-dot')} />
@@ -240,7 +238,7 @@ function Lanes() {
             <Show
               when={list().length > 0}
               fallback={
-                <p class="py-6 text-center font-mono text-[11.5px] text-muted-foreground/70">
+                <p class="py-6 text-center font-mono text-[0.7188rem] text-muted-foreground/70">
                   {lanes()?.error
                     ? `lanes failed: ${errorMessage(lanes()?.error)}`
                     : !lanes()?.data

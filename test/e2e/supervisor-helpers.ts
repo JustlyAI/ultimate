@@ -16,6 +16,17 @@ import type { Answer, Turn } from './scripted-model.ts'
 function answer(last: Turn): Answer {
   if (last.role === 'user' && last.text === 'restart yourself')
     return { tool: { name: 'restart', args: {} } }
+  if (last.role === 'user' && last.text.startsWith('wait-file ')) {
+    const file = last.text.slice('wait-file '.length)
+    return {
+      tool: {
+        name: 'bash',
+        args: {
+          command: `printf 'before\\n' > scratch.txt; while [ ! -f ${JSON.stringify(file)} ]; do sleep 0.05; done; echo finished`,
+        },
+      },
+    }
+  }
   if (last.role === 'user' && last.text === 'demo')
     return {
       text: 'I will demonstrate a slow shell command and a file edit.',
@@ -119,6 +130,16 @@ export async function activationFailure(root: string) {
         'opened = harness\n',
         'opened = harness; await failActivation()\n',
       ),
+  )
+}
+export async function slowRelease(root: string, ms: number) {
+  const file = join(root, 'extensions/attachments/server.ts')
+  await writeFile(
+    file,
+    (await readFile(file, 'utf8')).replace(
+      'host.onOpen(async () => {',
+      `host.onOpen(async (opened) => {\n    opened.defer(() => new Promise((resolve) => setTimeout(resolve, ${ms})))`,
+    ),
   )
 }
 export function transcript(view: ConversationView) {

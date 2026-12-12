@@ -8,7 +8,11 @@ usually docked beside it. The `documents` extension provides the Documents tab.
 
 - **Switching**: the title bar lists the surfaces as tabs (Agent first, then by `order`, then title); on phones the brand
   opens them as a menu. ⌘K has "Switch to …"; `mod+1…9` select the first nine (Ctrl+1…9 off macOS, which Chrome lets
-  the page take before its tab switching). In code: `showSurface(id)` from `@/sdk/solid` or
+  the page take before its tab switching). On macOS, holding ⌘ alone for 250 ms opens a key cap to the left of each
+  tab and header button with its final key (`2`, `B`, `⌥B`; no digit caps in Safari, which keeps ⌘1…9 for itself),
+  read from the same command keys as the tooltips; the row widens while they show. Any other key, a click, scrolling
+  or leaving the window hides them. ⌘K "Toggle shortcut hints while ⌘ is held" turns them off for the project
+  (`shell.modifierHints` in durable UI state). In code: `showSurface(id)` from `@/sdk/solid` or
   `context.showSurface(id)` in a command. Switching never interrupts the agent: the run goes on, and the transcript and
   the composer's draft are where they were.
 - **Durable**: the choice is UI state `shell.surface`; it survives reloads and restarts and follows every tab. Until the
@@ -71,6 +75,6 @@ and the Agent surface is nothing but these.
 | `<Slot name variant? />`                  | Any slot by name, each item in its own error boundary; `variant="inline"` for one-line places                                                                                                                                                                                                       |
 
 Everything else on a surface is your own components, styled like the rest of Ultimate (see [styling](styling.md)).
-A transcript card (a subagent report, a message, a catch-up) is a `<Card>`: a bordered section with the brand accent on
+A transcript card (a subagent report, a message, a note) is a `<Card>`: a bordered section with the brand accent on
 its left edge; `className` adds layout, such as padding or `overflow-hidden`.
-Pass the header your own title or controls as children: `<Header><span className="text-[13px]">12 open</span></Header>`.
+Pass the header your own title or controls as children: `<Header><span className="text-[0.8125rem]">12 open</span></Header>`.

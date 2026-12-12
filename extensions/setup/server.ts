@@ -1,9 +1,4 @@
-import type {
-  ConversationDocToken,
-  ConversationId,
-  JsonObject,
-  Tx,
-} from '@earendil-works/pi-durable'
+import type { ConversationId, JsonObject, Tx } from '@earendil-works/pi-durable'
 import {
   defineDoc,
   defineExtension,
@@ -11,7 +6,6 @@ import {
   hook,
   ROOT_CONVERSATION_ID,
 } from '@earendil-works/pi-durable'
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { agentDefinitions } from '../../lib/agents.ts'
@@ -21,11 +15,9 @@ import { isolatable } from '../../lib/git.ts'
 import { implementAction } from '../../lib/actions.ts'
 import { meansNone } from '../../lib/errors.shared.ts'
 import { readSettings, userSettingsPath } from '../../lib/settings.ts'
-import { readSecret, secretMetadata } from '../../lib/secrets.ts'
+import { readSecret, readStore, validName } from '../../lib/secrets.ts'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { ConversationsApi } from '../conversations/api.ts'
-import { HealthApi } from '../health/api.ts'
-import { Memory, Roots, Tally } from '../lineage/api.ts'
 import { Standing } from '../subagents/api.ts'
 import { TailscaleApi } from '../tailscale/api.ts'
 import { CheckAction } from './refs.ts'
@@ -165,38 +157,9 @@ const shortPath = (host: Pick<CheckHost, 'projectRoot' | 'userHome'>, path: stri
       ? `~${path.slice(host.userHome.length)}`
       : path
 
-async function providersArea(host: AreaHost): Promise<SetupIssue | undefined> {
-  const providers = await host.want(HealthApi)?.providers()
-  if (!providers?.length) return undefined
-  const failing = providers.filter((provider) => provider.state === 'failing')
-  if (failing.length) {
-    const billingCannotBeFixedByLogin = failing.every((provider) => provider.cause === 'billing')
-    const noLoginError = failing.every((provider) => provider.cause === 'transient')
-    return {
-      area: 'Providers',
-      status: 'warn',
-      summary: failing
-        .map((provider) => `${provider.provider} ✗ ${provider.error ?? 'failed'}`)
-        .join(' · '),
-      impact: billingCannotBeFixedByLogin
-        ? 'It refused calls for payment: the account hit a credit or spending limit. Add credits or raise the limit with the provider.'
-        : noLoginError
-          ? 'Its calls kept failing or stalling on this machine, with no login error. Switch to another model, or wait for the provider to recover.'
-          : 'Its login was refused, or its calls kept failing on this machine.',
-      ...(billingCannotBeFixedByLogin || noLoginError
-        ? {}
-        : { fix: { label: 'Log in again', command: 'auth.login' } }),
-    }
-  }
-  return {
-    area: 'Providers',
-    status: 'ok',
-    summary: providers.map((provider) => `${provider.provider} ${provider.state}`).join(' · '),
-  }
-}
-
 async function secretsArea(host: AreaHost): Promise<SetupIssue[]> {
-  const set = new Set((await secretMetadata(host.userHome)).map((secret) => secret.name))
+  const { secrets, invalid } = await readStore(host.userHome)
+  const set = new Set(Object.keys(secrets))
   const chosen = new Map<string, string[]>()
   const optional = new Map<string, string[]>()
   for (const extension of host.extensions()) {
@@ -207,9 +170,16 @@ async function secretsArea(host: AreaHost): Promise<SetupIssue[]> {
         missing.set(name, [...(missing.get(name) ?? []), extension.name])
   }
   for (const name of chosen.keys()) optional.delete(name)
-  if (!chosen.size && !optional.size) return [{ area: 'Secrets', status: 'ok', summary: 'all set' }]
+  const issues: SetupIssue[] = Object.entries(invalid).map(([name, impact]) => ({
+    area: 'Secrets',
+    status: 'warn',
+    summary: `${JSON.stringify(name)} unreadable in ~/.ultimate/secrets.json`,
+    impact,
+    ...(validName(name) ? { fix: { label: 'Set again', secret: name } } : {}),
+  }))
+  if (!chosen.size && !optional.size && !issues.length)
+    return [{ area: 'Secrets', status: 'ok', summary: 'all set' }]
   const users = (missing: Map<string, string[]>) => [...new Set([...missing.values()].flat())]
-  const issues: SetupIssue[] = []
   if (chosen.size) {
     const names = [...chosen.keys()]
     issues.push({
@@ -309,7 +279,7 @@ async function landerArea(host: AreaHost, inputs: AreaInputs): Promise<SetupIssu
     area: 'Lander checks',
     status: 'info',
     summary: 'none: landings merge without running tests',
-    impact: 'Ask @ultimate to set them up (the integrate-ultimate skill).',
+    impact: 'Ask @ultimate to set them up.',
   }
 }
 
@@ -340,42 +310,13 @@ async function worktreeArea(host: AreaHost, inputs: AreaInputs): Promise<SetupIs
     status: 'warn',
     summary: `none, though the project has ${manifests.join(', ')}`,
     impact:
-      'New worktrees start without dependencies, .env or a database. Ask @ultimate to set it up (the integrate-ultimate skill).',
+      'New worktrees start without dependencies, .env or a database. Ask @ultimate to set it up.',
   }
 }
-
-type ReadCurrentDoc = <T extends JsonObject>(
-  doc: ConversationDocToken<T>,
-  id: ConversationId,
-) => Promise<Readonly<T> | undefined>
-
-const snapshots =
-  (host: Pick<CheckHost, 'harness'>): ReadCurrentDoc =>
-  (doc, id) =>
-    host.harness().snapshot(doc, id, BACKGROUND_CONTEXT)
 
 type AreaHost = Omit<CheckHost, 'projectSettings' | 'projectSetup'>
 
-type AreaInputs = { read: ReadCurrentDoc; settings: Promise<JsonObject | undefined> }
-
-async function memoryArea(host: AreaHost, { read }: AreaInputs): Promise<SetupIssue | undefined> {
-  const listed = await read(Roots, ROOT_CONVERSATION_ID)
-  const empty: number[] = []
-  for (const root of listed?.roots ?? []) {
-    const rootHasNeverBranched = (await read(Tally, root))?.since === undefined
-    if (rootHasNeverBranched) continue
-    const doc = await read(Memory, root)
-    if (!Object.keys(doc?.memories ?? {}).length) empty.push(root)
-  }
-  if (!empty.length) return undefined
-  return {
-    area: 'Project memory',
-    status: 'warn',
-    summary: `none in root ${empty.map((root) => `#${root}`).join(', ')}`,
-    impact:
-      "New branches start from the full project context (large, slow, costly). Ask @ultimate to review the project's memory.",
-  }
-}
+type AreaInputs = { settings: Promise<JsonObject | undefined> }
 
 type SetupAreaResult = SetupIssue | SetupIssue[] | undefined
 type SetupAreaCheck = (
@@ -397,10 +338,7 @@ function checkAreaWithDeferredThrowHandling(
     }))
 }
 
-export async function check(
-  host: CheckHost,
-  read: ReadCurrentDoc = snapshots(host),
-): Promise<SetupIssue[]> {
+export async function check(host: CheckHost): Promise<SetupIssue[]> {
   const settings = host
     .projectSetup()
     .then(({ config, decision }) =>
@@ -413,7 +351,6 @@ export async function check(
         summaryArea,
         agentsArea,
         familiesArea,
-        providersArea,
         secretsArea,
         extensionsArea,
         projectArea,
@@ -421,9 +358,8 @@ export async function check(
         tailscaleArea,
         landerArea,
         worktreeArea,
-        memoryArea,
       ] as SetupAreaCheck[]
-    ).map((area) => checkAreaWithDeferredThrowHandling(area, host, { read, settings })),
+    ).map((area) => checkAreaWithDeferredThrowHandling(area, host, { settings })),
   )
   const warningsBeforeInformationBeforeOk = { warn: 0, info: 1, ok: 2 }
   return areas
@@ -489,7 +425,7 @@ export default function setup(host: ExtensionHost) {
           cache.issues = await check(host).catch(meansNone)
           cache.at = Date.now()
         },
-        // Pi upstream: @earendil-works/pi-durable@1.7.0 — patched transactional beforeInput hook.
+        // Pi upstream: @earendil-works/pi-durable@1.10.0 — patched transactional beforeInput hook.
         beforeInput: async function cachePreservingInputNote(_input, { tx, conversationId }) {
           const standing = await tx.doc(Standing, ROOT_CONVERSATION_ID)
           if (standing.ultimate !== conversationId) return undefined

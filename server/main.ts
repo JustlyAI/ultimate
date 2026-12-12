@@ -1,4 +1,5 @@
 import { createServer as createHttpServer } from 'node:http'
+import type { IncomingMessage } from 'node:http'
 import { webAliases } from '../lib/web-alias.ts'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve as resolvePath } from 'node:path'
@@ -22,15 +23,24 @@ import { realpath } from 'node:fs/promises'
 import { extensionModules } from './vite-extensions.ts'
 import { createWeb } from './web.ts'
 import { admit, createAccess } from './request-security.ts'
-import { createViewers } from './viewers.ts'
 import { reportCore, settleReacquiredSwap } from './supervisor-protocol.ts'
 import { viteLogger } from './vite-logger.ts'
 import type { Notice } from '../shared/protocol.ts'
+import { watchFailure } from '../lib/watch.ts'
 
 const send = (message: ChildMessage) => process.send?.(message)
+const teardown = (step: string) => reportCore({ type: 'teardown', step })
 
 const loopbackPreviewFrameAncestors =
   "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://*.localhost:*"
+
+const responseProtections = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+} as const
+const noStore = { 'Cache-Control': 'no-store' } as const
+const isApi = (request: IncomingMessage) =>
+  new URL(request.url ?? '/', 'http://localhost').pathname.startsWith('/api/')
 
 export interface ServerOptions extends HostOptions {
   port?: number
@@ -44,12 +54,12 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
   )
   const events = new Events()
   let opened: OpenHost | undefined
-  const unrecorded: Notice[] = []
+  let unrecorded: Notice[] | undefined = []
   const record = (entry: Notice) =>
     recordNotice(() => opened!.harness, { extension: 'core', ...entry })
   const notice = (entry: Notice) => {
-    if (opened) record(entry)
-    else unrecorded.push(entry)
+    if (unrecorded) unrecorded.push(entry)
+    else record(entry)
     reportCore({
       type: 'log',
       level: entry.level === 'warning' ? 'warn' : entry.level,
@@ -59,8 +69,19 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
   }
   let web: Awaited<ReturnType<typeof createWeb>> | undefined
   let webHeldForSwap = false
+  let system: Awaited<ReturnType<typeof createSystem>> | undefined
+  let api: Awaited<ReturnType<typeof createApi>> | undefined
   const host = await prepareHarness(
-    { ...options, ultimateRoot, projectRoot, report: notice },
+    {
+      ...options,
+      ultimateRoot,
+      projectRoot,
+      report: notice,
+      conversations: () => api?.conversations() ?? [],
+      onDrainChange: () => {
+        if (system) inProcess('draining progress belongs to this process', system.changed())
+      },
+    },
     () => {
       webHeldForSwap = true
       return {
@@ -71,7 +92,6 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
       }
     },
   )
-  let system: Awaited<ReturnType<typeof createSystem>> | undefined
   let reportedRemoteOrigins: string[] = []
   const access = createAccess(() => {
     const origins = access.origins()
@@ -85,7 +105,6 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
       ?.changed()
       .catch((error: unknown) => console.error('Publishing access changes failed:', error))
   })
-  let api: Awaited<ReturnType<typeof createApi>> | undefined
   const http = createHttpServer((request, response) => {
     inProcess(
       'a request handler: the HTTP response dies with the process',
@@ -115,6 +134,10 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
           'Content-Security-Policy',
           [loopbackPreviewFrameAncestors, ...tailnetFrameAncestors].join(' '),
         )
+        for (const [name, value] of Object.entries(responseProtections))
+          response.setHeader(name, value)
+        if (isApi(request))
+          for (const [name, value] of Object.entries(noStore)) response.setHeader(name, value)
         if (await api.handle(request, response)) return
         if (request.method !== 'GET' && request.method !== 'HEAD') {
           response.writeHead(405)
@@ -170,9 +193,22 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
       detach()
     }
   }
+  let viteWatchFailed = false
+  const reportViteWatchFailure = (error: Error) => {
+    if (viteWatchFailed) return
+    viteWatchFailed = true
+    notice({
+      level: 'error',
+      message: watchFailure((error as NodeJS.ErrnoException).path ?? projectRoot, error),
+    })
+  }
   watch((watcher) => {
     watcher.on('change', restartViteOnConfigChangeWithoutHmr)
-    return () => watcher.off('change', restartViteOnConfigChangeWithoutHmr)
+    watcher.on('error', reportViteWatchFailure)
+    return () => {
+      watcher.off('change', restartViteOnConfigChangeWithoutHmr)
+      watcher.off('error', reportViteWatchFailure)
+    }
   })
   const processInfo: { activationError?: string } = {}
   let settledGoOrRelease = Promise.resolve()
@@ -184,18 +220,12 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
     )
     return next
   }
-  const viewers = createViewers(
-    () => api?.viewersChanged(),
-    (error) =>
-      notice({ level: 'error', message: `Naming this page's viewer failed: ${String(error)}` }),
-  )
   const extensions = await loadExtensions(
     vite,
     host,
     () => system?.changed(),
     {
       access,
-      viewers,
       harness: () => {
         if (!opened) throw new Error('Harness is not open')
         return opened.harness
@@ -245,7 +275,6 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
   )
   const openExtensionsThenServeApi = async (harness: OpenHost) => {
     opened = harness
-    for (const entry of unrecorded.splice(0)) record(entry)
     await harness.harness.commit(
       (tx) =>
         emit(tx, StartedEvent, {
@@ -255,8 +284,10 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
       context,
     )
     await extensions.opened()
+    for (const entry of unrecorded ?? []) record(entry)
+    unrecorded = undefined
     await system.changed()
-    api = await createApi(host, harness, events, system, extensions, access, viewers, () =>
+    api = await createApi(host, harness, events, system, extensions, access, () =>
       web.pageConnected(),
     )
     harness.harness.resume()
@@ -271,17 +302,22 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
     url,
     port: address.port,
     web,
-    release: () =>
-      serial(async () => {
+    release: () => {
+      teardown('waiting for the previous lifecycle step')
+      return serial(async () => {
         webHeldForSwap = true
-        if (opened) await extensions.released()
+        if (opened) await extensions.released(teardown)
+        teardown('closing the API')
         await api?.close()
         api = undefined
         http.closeAllConnections()
+        teardown('closing the Harness')
         await opened?.close()
         opened = undefined
+        unrecorded = []
         reportCore({ type: 'web', state: 'stopped' })
-      }),
+      })
+    },
     go: (activationError?: string) =>
       serial(async () => {
         processInfo.activationError = activationError
@@ -293,21 +329,27 @@ export async function prepareServer(options: Partial<ServerOptions> = {}) {
       }),
     close() {
       extensions.stopWatching()
+      teardown('waiting for the previous lifecycle step')
       return serial(async () => {
         const stopped = new Promise<void>((resolve, reject) =>
           http.close((error) => (error ? reject(error) : resolve())),
         )
-        if (opened) await extensions.released()
+        if (opened) await extensions.released(teardown)
+        teardown('closing the API')
         await api?.close()
+        teardown('closing the Harness')
         await opened?.close()
         opened = undefined
-        await extensions.close()
+        await extensions.close(teardown)
+        teardown('closing the web build')
         await web?.close()
         await system?.close()
         await vite.close()
+        teardown('flushing telemetry')
         await host.closeTelemetry()
         reportCore({ type: 'web', state: 'stopped' })
         http.closeAllConnections()
+        teardown('closing open connections')
         await stopped
       })
     },

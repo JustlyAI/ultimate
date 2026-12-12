@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { JsonObject } from '@earendil-works/pi-durable'
 import { exec } from '../../lib/exec.ts'
-import { git } from '../../lib/git.ts'
+import { git, slowGitTimeoutMs } from '../../lib/git.ts'
 import { isMissing, overshadowed } from '../../lib/errors.shared.ts'
 
 const configuredCommandTimeoutMs = 300_000
@@ -67,10 +67,24 @@ async function command(
 
 export const hasAddCommand = (settings: JsonObject) => layout(settings).add !== undefined
 
-async function listed(source: string, path: string) {
-  return (await git(source, 'worktree', 'list', '--porcelain'))
+export type ListedWorktree = { path: string; branch?: string }
+
+export async function listWorktrees(cwd: string): Promise<ListedWorktree[]> {
+  return (await git(cwd, 'worktree', 'list', '--porcelain'))
     .split('\n\n')
-    .some((entry) => entry.split('\n').includes(`worktree ${path}`))
+    .filter(Boolean)
+    .map((entry) => {
+      const lines = entry.split('\n')
+      const path = lines.find((line) => line.startsWith('worktree '))!.slice('worktree '.length)
+      const branch = lines
+        .find((line) => line.startsWith('branch refs/heads/'))
+        ?.slice('branch refs/heads/'.length)
+      return branch === undefined ? { path } : { path, branch }
+    })
+}
+
+async function listed(source: string, path: string) {
+  return (await listWorktrees(source)).some((tree) => tree.path === path)
 }
 
 export async function addCheckout(
@@ -84,14 +98,21 @@ export async function addCheckout(
   if (add === undefined) {
     const checkoutFlags = checkout.slice(0, -1)
     const commitish = checkout.at(-1)!
-    await git(source, 'worktree', 'add', ...checkoutFlags, path, commitish)
+    await git(
+      { cwd: source, timeout: slowGitTimeoutMs },
+      'worktree',
+      'add',
+      ...checkoutFlags,
+      path,
+      commitish,
+    )
     return
   }
   try {
     await command('add', add, source, name, path)
     if (!(await listed(source, path)))
       throw new Error(`isolates.worktree.add left no worktree of ${source} at ${path}`)
-    await git({ cwd: path, timeout: configuredCommandTimeoutMs }, 'checkout', '-q', ...checkout)
+    await git({ cwd: path, timeout: slowGitTimeoutMs }, 'checkout', '-q', ...checkout)
   } catch (error) {
     await clearCheckout(source, path).catch(overshadowed)
     throw error

@@ -8,10 +8,10 @@ import {
   showSurface,
   switchConversation,
   useConversations,
+  useConversationsById,
   useDocOf,
   useNow,
   useStore,
-  useTasks,
   useUiState,
   useAllProvided,
   useProvided,
@@ -20,8 +20,7 @@ import {
 import type { ConversationSummary } from '../../shared/protocol.ts'
 import { OverviewDoc } from '../conversations/refs.ts'
 import { hiddenConversationIds } from '../conversations/ui.solid.tsx'
-import { RootsDoc } from '../lineage/refs.ts'
-import { MessagesDoc } from '../messages/refs.ts'
+import { MessagesDoc, type Message } from '../messages/refs.ts'
 import {
   conversationWait,
   emptyMessages,
@@ -79,10 +78,20 @@ export function useSidebarData() {
   const row = (id: number) => overview()?.conversations[id]
   const messages = useDocOf(() => ROOT, MessagesDoc)
   const log = () => messages() ?? emptyMessages
+  const messagesBySender = createMemo(() => {
+    const groups = new Map<number, { messages: Message[] }>()
+    for (const message of log().messages) {
+      if (typeof message.from !== 'number') continue
+      const group = groups.get(message.from)
+      if (group) group.messages.push(message)
+      else groups.set(message.from, { messages: [message] })
+    }
+    return groups
+  })
+  const logOf = (id: number) => messagesBySender().get(id) ?? emptyMessages
   const workspaces = useDocOf(() => ROOT, WorkspacesDoc)
   const index = () => workspaces() ?? emptyWorkspaces
   const conversations = useConversations()
-  const tasks = useTasks()
   const standingIds = useDocOf(() => ROOT, StandingDoc)
   const ultimateId = () => standingIds()?.ultimate
   const parkedRuns = useProvided(ParkedRuns, () => null)
@@ -95,21 +104,8 @@ export function useSidebarData() {
   const [seen] = useSidebarState<Record<string, number>>('seen', {})
   const [seenSince] = useSidebarState<number | null>('seenSince', null)
   const [expanded, setExpanded] = useSidebarState<number[]>('expanded', [])
-  const rootsDoc = useDocOf(() => ROOT, RootsDoc)
-  const roots = createMemo(() => new Set(rootsDoc()?.roots))
-  const byId = createMemo(
-    () => new Map(conversations().map((conversation) => [conversation.id, conversation])),
-  )
-  const foreground = createMemo(
-    () =>
-      new Set(
-        Object.values(tasks()?.tasks ?? {})
-          .filter((task) => !task.background)
-          .map((task) => task.conversationId),
-      ),
-  )
-  const busy = (id: ConversationId) =>
-    !parked(id) && (foreground().has(id) || row(id)?.runState === 'working')
+  const byId = useConversationsById()
+  const busy = (id: ConversationId) => !parked(id) && underway(id) === 'self'
   const byConversation = (id: ConversationId): SidebarConversation => ({
     ...byId().get(id)!,
     busy: busy(id),
@@ -121,20 +117,24 @@ export function useSidebarData() {
       current = byId().get(current.parentConversationId)
     return current?.id
   }
-  const shownTop = createMemo(() => topOf(shownId()))
-  const working = createMemo(() => {
-    const result = new Map<ConversationId, 'self' | 'subagents'>()
-    for (const { id, parentConversationId, ownerTaskId } of conversations()) {
-      if (parentConversationId !== undefined && ownerTaskId === undefined) continue
-      if (!busy(id)) continue
-      const top = topOf(id)
-      if (top !== undefined) result.set(top, top === id ? 'self' : (result.get(top) ?? 'subagents'))
+  const listedAncestor = (id?: ConversationId) => {
+    const visited = new Set<ConversationId>()
+    let current = id
+    while (current !== undefined && unlisted().has(current)) {
+      if (visited.has(current)) return undefined
+      visited.add(current)
+      const parent = byId().get(current)?.branchOf?.conversationId
+      if (parent === undefined) return current
+      current = parent
     }
-    return result
-  })
+    return current
+  }
+  const shownTop = createMemo(() => topOf(shownId()))
   const hidden = createMemo(() => hiddenConversationIds(conversations(), concludedIds()))
   const topLevel = createMemo(() =>
-    topLevelRows(conversations(), unlisted()).toSorted(newestInputFirst),
+    topLevelRows(conversations(), unlisted())
+      .filter((conversation) => conversation.id !== ROOT)
+      .toSorted(newestInputFirst),
   )
   const subagents = createMemo(() => {
     const result = new Map<ConversationId, ConversationId[]>()
@@ -147,11 +147,11 @@ export function useSidebarData() {
     }
     return result
   })
-  const facts = (id: ConversationId, live = underway(id)) => ({
+  const facts = (id: ConversationId) => ({
     id,
     kind: 'other' as const,
     runState: row(id)?.runState,
-    busy: live,
+    busy: underway(id) !== undefined,
     parked: parked(id),
   })
   const unseen = (conversation: SidebarConversation) => {
@@ -160,7 +160,7 @@ export function useSidebarData() {
     return at !== undefined && (conversation.answerAt ?? 0) > at && conversation.id !== shownId()
   }
   const labelOf = (input: Parameters<typeof conversationWait>[0]) => {
-    return waitLabel(conversationWait(input, log(), timers()))
+    return waitLabel(conversationWait(input, logOf(input.id), timers()))
   }
   return {
     busy,
@@ -171,10 +171,11 @@ export function useSidebarData() {
     hidden,
     index,
     labelOf,
+    listedAncestor,
     log,
+    logOf,
     now,
     parked,
-    roots,
     row,
     setExpanded,
     shownId,
@@ -186,7 +187,6 @@ export function useSidebarData() {
     ultimateId,
     underway,
     unseen,
-    working,
   }
 }
 
