@@ -1029,6 +1029,28 @@ it.each([
     false,
     'Log in to openai again: ⌘K → Log in to a provider',
   ],
+  // A refresh whose cause is transient network wording rides the retry path (run #6640, Dec 5).
+  [
+    'OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed',
+    true,
+    undefined,
+  ],
+  [
+    'OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed: getaddrinfo ENOTFOUND api.openai.com',
+    true,
+    undefined,
+  ],
+  [
+    'OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; details=Error: fetch failed: connect ECONNRESET 104.18.6.190:443',
+    true,
+    undefined,
+  ],
+  // A real credential failure still logs in, whatever network wording sits around it.
+  [
+    'OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed; provider said {"error": "invalid_grant"}',
+    false,
+    'Log in to openai-codex again: ⌘K → Log in to a provider',
+  ],
   [
     'Claude Code is installed but not logged in. Run `claude auth login` and try again.',
     false,

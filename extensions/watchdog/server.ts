@@ -119,6 +119,9 @@ async function lastErrorBeforeNextGeneration(tx: Tx, task: Generation, next?: Ge
   return { upper, assistant }
 }
 
+const TRANSIENT_REFRESH =
+  /\b(fetch failed|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH)\b/i
+
 export function diagnose(error: string, assistant?: AssistantMessage) {
   if (assistant && isRefusal(assistant)) return { hint: REFUSAL_HINT, temporary: false }
   if (rateLimited(error))
@@ -149,11 +152,15 @@ export function diagnose(error: string, assistant?: AssistantMessage) {
       hint: `The ${provider ?? 'provider'} credential expired, so every retry fails the same way: ${expired.renewAt ? `generate a new one at ${expired.renewAt}` : `log in to ${provider ?? 'the provider'} again (⌘K → Log in to a provider)`}, then resume this conversation with a message`,
       temporary: false,
     }
-  if (/OAuth refresh failed|invalid_grant/i.test(error))
-    return {
+  if (/OAuth refresh failed|invalid_grant/i.test(error)) {
+    const login = {
       hint: `Log in to ${provider ?? 'the provider'} again: ⌘K → Log in to a provider`,
       temporary: false,
     }
+    if (/invalid_grant|revoked|unauthorized/i.test(error)) return login
+    if (TRANSIENT_REFRESH.test(error)) return { temporary: true }
+    return login
+  }
   return {
     temporary:
       /^Incomplete Claude Code upstream response \(status (200|unknown),/.test(error) ||
