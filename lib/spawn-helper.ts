@@ -3,7 +3,10 @@ import type { ChildProcess, ExecFileOptions, SpawnOptions } from 'node:child_pro
 import { isNoProcess } from './errors.shared.ts'
 import { deadline } from './timers.shared.ts'
 
+export const SPAWN_PROTOCOL = 2
+
 export type Request =
+  | { id: number; op: 'version' }
   | { id: number; op: 'exec'; command: string; args: string[]; options: ExecFileOptions }
   | { id: number; op: 'spawn'; command: string; args: string[]; options: SpawnOptions }
   | { id: number; op: 'abort' }
@@ -14,12 +17,14 @@ export type Request =
 export type ErrorData = Record<string, unknown> & { message: string; name: string }
 
 export type Reply =
+  | { id: number; event: 'version'; protocol: number }
   | { id: number; event: 'done'; stdout: string; stderr: string; error?: ErrorData }
   | { id: number; event: 'spawn'; pid: number }
   | { id: number; event: 'data'; stream: 'stdout' | 'stderr'; data: Uint8Array }
   | { id: number; event: 'end'; stream: 'stdout' | 'stderr' }
   | { id: number; event: 'written'; error?: ErrorData }
   | { id: number; event: 'error'; error: ErrorData }
+  | { id: number; event: 'kill-failed'; error: ErrorData }
   | { id: number; event: 'exit' | 'close'; code: number | null; signal: NodeJS.Signals | null }
 
 const data = (error: Error): ErrorData => ({
@@ -28,12 +33,16 @@ const data = (error: Error): ErrorData => ({
   name: error.name,
 })
 
-function signalGroup(child: ChildProcess, name?: NodeJS.Signals | number) {
+function signalGroup(
+  child: ChildProcess,
+  name?: NodeJS.Signals | number,
+  failed: (error: Error) => void = (error) => child.emit('error', error),
+) {
   if (child.pid === undefined) return
   try {
     process.kill(-child.pid, name)
   } catch (error) {
-    if (!isNoProcess(error)) child.emit('error', error)
+    if (!isNoProcess(error)) failed(error as Error)
   }
 }
 
@@ -161,12 +170,17 @@ function serve() {
 
   process.on('message', (request: Request) => {
     const child = children.get(request.id)
-    if (request.op === 'exec') exec(request)
+    if (request.op === 'version')
+      send({ id: request.id, event: 'version', protocol: SPAWN_PROTOCOL })
+    else if (request.op === 'exec') exec(request)
     else if (request.op === 'spawn') start(request)
     else if (request.op === 'stdin') writeInputWithReceipt(request)
     else if (request.op === 'abort') aborts.get(request.id)?.()
     else if (request.op === 'kill') {
-      if (child) signalGroup(child, request.signal)
+      if (child)
+        signalGroup(child, request.signal, (error) =>
+          send({ id: request.id, event: 'kill-failed', error: data(error) }),
+        )
     } else child?.[request.stream]?.[request.op]()
   })
   const killEveryGroupThenExitWhenHostGone = () => {

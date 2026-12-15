@@ -155,6 +155,8 @@ export interface SystemInfo {
     pid: number
     node: string
     startedAt: string
+    coreStartedAt: string
+    sandboxed: boolean
     generation: number
     url: string
     activationError?: string
@@ -172,6 +174,9 @@ export interface SystemInfo {
     settingsError?: string
   }
   code: { ultimateRoot: string; branch: string; sha: string; dirty: boolean; coreStale?: boolean }
+  capabilities: {
+    claudeCodeCleanupOwner: number
+  }
   web: {
     id: string
     changed: string[]

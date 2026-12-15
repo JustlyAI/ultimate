@@ -1,11 +1,14 @@
-import { execFileSync, spawn as nodeSpawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { execFileSync, fork, spawn as nodeSpawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { ignoring, isMissing } from '../../lib/errors.shared.ts'
 import { exec } from '../../lib/exec.ts'
-import { spawn } from '../../lib/spawn.ts'
-import { temp, until } from '../helpers.ts'
+import { spawn, spawnOwningKillFailures } from '../../lib/spawn.ts'
+import { SPAWN_PROTOCOL } from '../../lib/spawn-helper.ts'
+import { CAPABILITIES } from '../../server/system.ts'
+import { fauxServer, temp, until } from '../helpers.ts'
 
 const parentOf = async (pid: number) =>
   Number((await exec('ps', ['-o', 'ppid=', '-p', String(pid)])).stdout.trim())
@@ -125,4 +128,91 @@ it('rejects like execFile: exit code, output and a timeout that kills', async ()
   await expect(exec('ultimate-no-such-program')).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(exec('sleep', ['5'], { timeout: 50 })).rejects.toMatchObject({ killed: true })
   expect(await exec('sh', ['-c', 'printf "%s" "$0"', 'a b'])).toEqual({ stdout: 'a b', stderr: '' })
+})
+
+it('hands a refused kill to the spawn owner once, after its caller stopped listening, and keeps child errors with the caller', async () => {
+  const failures: Error[] = []
+  const owned = spawnOwningKillFailures((error) => failures.push(error))
+  const child = owned('sleep', ['30'], { stdio: 'ignore' })
+  const errors: unknown[] = []
+  await new Promise((resolve) => child.once('spawn', resolve))
+  expect(child.kill(999)).toBe(true)
+  await until(() => failures.length > 0)
+  expect(failures.map((error) => (error as NodeJS.ErrnoException).code)).toEqual(['EINVAL'])
+  child.on('error', (error) => errors.push(error))
+  child.kill('SIGKILL')
+  await new Promise((resolve) => child.once('close', resolve))
+  expect({ errors, failures: failures.length }).toEqual({ errors: [], failures: 1 })
+
+  const missing = owned('ultimate-no-such-program', [], { stdio: 'ignore' })
+  const error = await new Promise<NodeJS.ErrnoException>((resolve) =>
+    missing.once('error', resolve),
+  )
+  expect({ code: error.code, failures: failures.length }).toEqual({ code: 'ENOENT', failures: 1 })
+})
+
+it('keeps a refused kill on the child for a plain spawn', async () => {
+  const child = spawn('sleep', ['30'], { stdio: 'ignore' })
+  await new Promise((resolve) => child.once('spawn', resolve))
+  const failed = new Promise<NodeJS.ErrnoException>((resolve) => child.once('error', resolve))
+  child.kill(999)
+  expect((await failed).code).toBe('EINVAL')
+  child.kill('SIGKILL')
+  await new Promise((resolve) => child.once('close', resolve))
+})
+
+it('answers the loaded-build probe from the helper running at that moment, never a cached or compiled protocol', async () => {
+  const shared = (
+    globalThis as Record<
+      symbol,
+      { process?: ChildProcess; handlers: Map<number, (reply: unknown) => void> }
+    >
+  )[Symbol.for('ultimate.spawn-helper')]
+  const directory = await temp('spawn-protocol-')
+  const helpers: ChildProcess[] = []
+  const helper = async (answer: string) => {
+    const file = join(directory, `helper-${helpers.length}.mjs`)
+    await writeFile(file, `process.on('message', (request) => { ${answer} })\n`)
+    const child = fork(file, [], { execArgv: [], serialization: 'advanced' })
+    helpers.push(child)
+    await new Promise((resolve) => child.once('spawn', resolve))
+    child.on('message', (reply) => shared.handlers.get((reply as { id: number }).id)?.(reply))
+    return child
+  }
+  const home = await temp()
+  const projectRoot = join(home, 'project')
+  await mkdir(projectRoot)
+  const server = await fauxServer({
+    ultimateRoot: process.cwd(),
+    projectRoot,
+    userHome: home,
+    home: join(home, 'state'),
+  })
+  const own = shared.process
+  const probe = async () => (await fetch(`${server.url}/api/system/loaded-build`)).json()
+  try {
+    const real = await probe()
+    expect(real.capabilities).toEqual({ ...CAPABILITIES, spawnProtocol: SPAWN_PROTOCOL })
+    expect(real.helperPid).toBe(own?.pid)
+    expect(real.process).toMatchObject({ pid: process.pid, sandboxed: false })
+    expect(Date.parse(real.process.coreStartedAt)).toBeLessThanOrEqual(Date.now())
+    shared.process = await helper(
+      "process.send({ id: request.id, event: 'version', protocol: 99 })",
+    )
+    const replaced = await probe()
+    expect({ protocol: replaced.capabilities.spawnProtocol, pid: replaced.helperPid }).toEqual({
+      protocol: 99,
+      pid: shared.process.pid,
+    })
+    shared.process = await helper('')
+    const silent = await probe()
+    expect(silent.capabilities.spawnProtocol).toBe(null)
+    expect((await (await fetch(`${server.url}/api/system`)).json()).capabilities).toEqual(
+      CAPABILITIES,
+    )
+  } finally {
+    shared.process = own
+    for (const child of helpers) child.kill('SIGKILL')
+    await server.close()
+  }
 })

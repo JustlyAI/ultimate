@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import type { ErrorData, Reply, Request } from './spawn-helper.ts'
+import { within } from './timers.shared.ts'
 
 type Handler = (reply: Reply) => void
 
@@ -95,6 +96,32 @@ const explicitCallerEnvironment = <T extends ExecFileOptions | SpawnOptions>(opt
 const revive = ({ name, message, ...fields }: ErrorData) =>
   Object.assign(new Error(message), { name }, fields)
 
+export function spawnProtocol(): Promise<{ protocol: number | null; helperPid: number | null }> {
+  const child = connect()
+  const helperPid = child.pid ?? null
+  let id = 0
+  return within(
+    5000,
+    new Promise<number | null>((resolve) => {
+      id = request({ op: 'version' }, (reply) => {
+        if (reply.event !== 'version' && reply.event !== 'close') return
+        settle(id)
+        resolve(reply.event === 'version' ? reply.protocol : null)
+      })
+    }),
+    () =>
+      new Error(
+        `The process helper (pid ${child.pid}) did not answer a version request: it predates the handshake`,
+      ),
+  )
+    .catch((error: unknown) => {
+      settle(id)
+      console.warn(String(error))
+      return null
+    })
+    .then((protocol) => ({ protocol, helperPid: helper.process === child ? helperPid : null }))
+}
+
 export function execFile(
   command: string,
   args: readonly string[] = [],
@@ -128,11 +155,24 @@ function pipes(stdio: SpawnOptions['stdio'] = 'pipe') {
   return [0, 1, 2].map((fd) => (each[fd] ?? 'pipe') === 'pipe' || each[fd] === 'overlapped')
 }
 
-export const spawn = ((
+export const spawn = ((command: string, args?: readonly string[], options?: SpawnOptions) =>
+  spawnThroughHelper(command, args, options, (child, error) =>
+    child.emit('error', error),
+  )) as typeof import('node:child_process').spawn
+
+export function spawnOwningKillFailures(killFailed: (error: Error) => void) {
+  return ((command: string, args?: readonly string[], options?: SpawnOptions) =>
+    spawnThroughHelper(command, args, options, (_child, error) =>
+      killFailed(error),
+    )) as typeof import('node:child_process').spawn
+}
+
+function spawnThroughHelper(
   command: string,
   args: readonly string[] = [],
   options: SpawnOptions = {},
-): ChildProcess => {
+  killFailed: (child: EventEmitter, error: Error) => void,
+): ChildProcess {
   const [stdin, stdout, stderr] = pipes(options.stdio)
   const { signal, ...rest } = options
   const child = new EventEmitter() as ChildWithPidOnlyAfterSpawnEvent
@@ -201,6 +241,7 @@ export const spawn = ((
         awaitingInputReceipt = undefined
         done?.(reply.error && revive(reply.error))
       } else if (reply.event === 'error') child.emit('error', revive(reply.error))
+      else if (reply.event === 'kill-failed') killFailed(child, revive(reply.error))
       else if (reply.event === 'exit') {
         child.exitCode ??= reply.code
         child.signalCode ??= reply.signal
@@ -236,4 +277,4 @@ export const spawn = ((
     child.once('close', () => signal.removeEventListener('abort', abort))
   }
   return child as unknown as ChildProcess
-}) as typeof import('node:child_process').spawn
+}

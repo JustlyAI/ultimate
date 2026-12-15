@@ -572,3 +572,51 @@ if (process.argv.includes('status')) {
     }
   }, 60000)
 }
+
+it('owns a refused cleanup kill with one notice, also after its caller stopped listening, and leaves child errors to the caller', async () => {
+  const home = await temp()
+  const projectRoot = join(home, 'project')
+  await mkdir(projectRoot, { recursive: true })
+  const server = await fauxServer({
+    ultimateRoot: resolve('.'),
+    projectRoot,
+    home: join(home, 'state'),
+    userHome: home,
+  })
+  const notice = 'Claude Code cleanup could not be confirmed; processes may still be running.'
+  const notices = async () =>
+    (await server.extensions.info.diagnostics()).filter((message) => message === notice)
+  try {
+    const cli = await server.vite.ssrLoadModule(
+      resolve('node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts'),
+    )
+    const child = cli.spawnCommand('sleep', ['30'], { stdio: 'ignore' })
+    const childErrors: unknown[] = []
+    await new Promise((started) => child.once('spawn', started))
+    expect(await notices()).toEqual([])
+    child.kill(999)
+    child.kill(999)
+    await until(async () => (await notices()).length > 0)
+    child.on('error', (error: unknown) => childErrors.push(error))
+    child.kill('SIGKILL')
+    await new Promise((closed) => child.once('close', closed))
+    expect({ notices: await notices(), childErrors }).toEqual({
+      notices: [notice],
+      childErrors: [],
+    })
+
+    const missing = cli.spawnCommand('ultimate-no-such-program', [], { stdio: 'ignore' })
+    const [error] = await new Promise<unknown[]>((failed) =>
+      missing.once('error', (...args: unknown[]) => failed(args)),
+    )
+    expect((error as NodeJS.ErrnoException).code).toBe('ENOENT')
+
+    const quiet = cli.spawnCommand('sleep', ['30'], { stdio: 'ignore' })
+    await new Promise((started) => quiet.once('spawn', started))
+    cli.killProcessTree(quiet)
+    await new Promise((closed) => quiet.once('close', closed))
+    expect(await notices()).toEqual([notice])
+  } finally {
+    await server.close()
+  }
+})

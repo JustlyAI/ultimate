@@ -50,6 +50,8 @@ import type { Access } from './request-security.ts'
 import { conversationIndex } from './project.ts'
 import { shortTitle } from '../lib/title.ts'
 import { batch, every } from '../lib/timers.shared.ts'
+import { spawnProtocol } from '../lib/spawn.ts'
+import { CAPABILITIES } from './system.ts'
 
 class HttpError extends Error {
   status: number
@@ -729,6 +731,25 @@ export async function createApi(
           json(200, {
             entries,
             before: page.items.length > size ? entries.at(-1)!.id : undefined,
+          })
+          return true
+        }
+        if (request.method === 'GET' && url.pathname === '/api/system') {
+          json(200, system.current())
+          return true
+        }
+        if (request.method === 'GET' && url.pathname === '/api/system/loaded-build') {
+          const current = system.current()
+          const helper = await spawnProtocol()
+          json(200, {
+            capabilities: { ...CAPABILITIES, spawnProtocol: helper.protocol },
+            helperPid: helper.helperPid,
+            process: {
+              pid: current.process.pid,
+              coreStartedAt: current.process.coreStartedAt,
+              sandboxed: current.process.sandboxed,
+            },
+            answeredAt: new Date().toISOString(),
           })
           return true
         }

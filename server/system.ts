@@ -26,6 +26,8 @@ import { meansNone, rebuiltOnOpen } from '../lib/errors.shared.ts'
 import { closeOnWatchError } from '../lib/watch.ts'
 import type { Cancel } from '../lib/timers.shared.ts'
 
+export const CAPABILITIES = { claudeCodeCleanupOwner: 1 } as const
+
 export function skillInfo({
   skills,
   diagnostics,
@@ -143,6 +145,8 @@ export async function createSystem(
         pid: process.pid,
         node: process.version,
         startedAt,
+        coreStartedAt: new Date(performance.timeOrigin).toISOString(),
+        sandboxed: process.env.AIF_ULTIMATE_SBX === '1',
         generation: Number(process.env.ULTIMATE_GENERATION ?? 1),
         ...(processInfo.activationError ? { activationError: processInfo.activationError } : {}),
         url,
@@ -156,6 +160,7 @@ export async function createSystem(
       },
       execution: { kind: 'node-local', defaultCwd: host.projectRoot },
       code,
+      capabilities: CAPABILITIES,
       web: web(),
       extensions: registry(),
       extensionDiagnostics: await registry.diagnostics(),

@@ -58,7 +58,16 @@ export function system({
   harness.sources[0].send('system', {
     draining,
     code: { ultimateRoot: root, branch: 'main', sha: 'abc1234new', dirty: false, coreStale },
-    process: { pid: 100, node: 'v26', startedAt: at, generation: 3, url: 'http://localhost' },
+    capabilities: { claudeCodeCleanupOwner: 1 },
+    process: {
+      pid: 100,
+      node: 'v26',
+      startedAt: at,
+      coreStartedAt: at,
+      sandboxed: false,
+      generation: 3,
+      url: 'http://localhost',
+    },
     web: { id: 'browser-build', changed: [] },
     build: {
       id: 'abc1234new',

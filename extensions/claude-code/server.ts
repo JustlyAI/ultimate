@@ -11,7 +11,7 @@ import {
 import { defineExtension, GenerationTask, hook, ProviderDoc } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { implementAction } from '../../lib/actions.ts'
-import { spawn } from '../../lib/spawn.ts'
+import { spawnOwningKillFailures } from '../../lib/spawn.ts'
 import { rebuiltOnOpen, inProcess } from '../../lib/errors.shared.ts'
 import { ClaudeCodeEnv } from './api.ts'
 import type { ClaudeCodeEnvService } from './api.ts'
@@ -52,7 +52,25 @@ const reloadSharedFieldFactories: {
 }
 export default function claudeCode(host: ExtensionHost) {
   // Pi upstream: @earendil-works/pi-claude-code@0.1.0 src/claude-cli.ts useSpawn (patched).
-  useSpawn(spawn)
+  const cleanupOwner = host.resource(
+    'claude-code.cleanup-owner',
+    (): { notice?: (message: string) => void } => ({}),
+  )
+  useSpawn(
+    spawnOwningKillFailures((error) => {
+      console.warn(`claude-code: cleanup failed: ${error.message}`)
+      cleanupOwner.notice?.(
+        'Claude Code cleanup could not be confirmed; processes may still be running.',
+      )
+    }),
+  )
+  host.onOpen(async (opened) => {
+    const notice = (message: string) => host.notice(message)
+    cleanupOwner.notice = notice
+    opened.defer(() => {
+      if (cleanupOwner.notice === notice) delete cleanupOwner.notice
+    })
+  })
   const shared = host.resource('claude-code.provider', () => {
     const state = {} as ReloadSharedProviderState
     host.onClose(async () => {
