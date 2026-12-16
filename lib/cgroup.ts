@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { spawn as nodeSpawn, SpawnOptions } from 'node:child_process'
+import type { JsonObject } from '@earendil-works/pi-durable'
 import { exec } from './exec.ts'
 import { readSettings, userSettingsPath } from './settings.ts'
 import { errnoCode, ignoring, isMissing } from './errors.shared.ts'
@@ -33,12 +34,9 @@ function readSelfCgroup() {
   }
 }
 
-export async function workMemoryMax(projectRoot: string, userHome: string) {
-  for (const settings of [
-    async () => (await import('./project-setup.ts')).projectSettings(projectRoot, userHome),
-    () => readSettings(userSettingsPath(userHome)),
-  ]) {
-    const memoryMax = ((await settings()).work as { memoryMax?: unknown } | undefined)?.memoryMax
+export async function workMemoryMax(project: JsonObject, userHome: string) {
+  for (const settings of [project, await readSettings(userSettingsPath(userHome))]) {
+    const memoryMax = (settings.work as { memoryMax?: unknown } | undefined)?.memoryMax
     if (typeof memoryMax === 'string' || typeof memoryMax === 'number') return String(memoryMax)
   }
   return String(Math.floor(totalmem() * 0.7))

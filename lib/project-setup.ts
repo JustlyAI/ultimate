@@ -18,8 +18,9 @@ export async function projectSettings(
   projectRoot: string,
   userHome: string,
   report: (message: string) => void = () => {},
+  trusted = useProjectSetup,
 ): Promise<JsonObject> {
-  if (!useProjectSetup(projectRoot, userHome)) return {}
+  if (!trusted(projectRoot, userHome)) return {}
   try {
     const value = JSON.parse(await readFile(join(projectRoot, '.ultimate/settings.json'), 'utf8'))
     if (!value || typeof value !== 'object' || Array.isArray(value))

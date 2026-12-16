@@ -1,11 +1,12 @@
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { mkdirSync, utimesSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { ProjectTrustStore } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
 import { alive } from '../../lib/lock.ts'
 import { every } from '../../lib/timers.shared.ts'
-import { until, post } from '../helpers.ts'
+import { until, post, prepareFauxServer, temp } from '../helpers.ts'
+import { context } from '../../server/harness.ts'
 import { fixture, attach, transcript } from './supervisor-helpers.ts'
 
 type Stream = Awaited<ReturnType<typeof attach>>
@@ -73,5 +74,57 @@ describe('supervisor recovery with the trust store locked', () => {
     )
     expect(projectExtensions(stream)).toEqual([])
     expect(running.output()).not.toContain('trust decision stays unreadable')
+  }, 60000)
+})
+
+describe('startup with the trust store locked after extension discovery', () => {
+  it('refuses to open rather than save fallback settings, and keeps the saved ones across restarts', async () => {
+    const userHome = await temp('ultimate-trust-lock-open-')
+    const projectRoot = join(userHome, 'project')
+    const home = join(userHome, 'state')
+    await mkdir(join(projectRoot, '.ultimate'), { recursive: true })
+    await writeFile(
+      join(projectRoot, '.ultimate/settings.json'),
+      JSON.stringify({
+        name: 'Saved Name',
+        modelFamilies: { families: { default: { thinking: 'low' } } },
+      }),
+    )
+    const lock = join(userHome, '.ultimate/trust.json.lock')
+    const options = { ultimateRoot: resolve('.'), projectRoot, userHome, home }
+    const savedName = async () =>
+      JSON.parse(await readFile(join(home, 'project.json'), 'utf8')).name as string
+    const goWhileLocked = async (prepared: Awaited<ReturnType<typeof prepareFauxServer>>) => {
+      mkdirSync(lock)
+      const stopHolding = every(500, () => utimesSync(lock, new Date(), new Date()))
+      try {
+        await expect(prepared.go()).rejects.toThrow('trust decision stays unreadable')
+      } finally {
+        stopHolding()
+        await rm(lock, { recursive: true })
+      }
+    }
+    const first = await prepareFauxServer(options)
+    try {
+      await goWhileLocked(first)
+      await expect(readFile(join(home, 'project.json'))).rejects.toThrow('ENOENT')
+      const opened = await first.go()
+      expect(await savedName()).toBe('Saved Name')
+      expect((await opened.root.agent(context)).thinkingLevel).toBe('low')
+    } finally {
+      await first.vite.watcher.close()
+      await first.close()
+    }
+    const second = await prepareFauxServer(options)
+    try {
+      await goWhileLocked(second)
+      expect(await savedName()).toBe('Saved Name')
+      const opened = await second.go()
+      expect(await savedName()).toBe('Saved Name')
+      expect((await opened.root.agent(context)).thinkingLevel).toBe('low')
+    } finally {
+      await second.vite.watcher.close()
+      await second.close()
+    }
   }, 60000)
 })

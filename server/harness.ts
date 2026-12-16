@@ -12,6 +12,7 @@ import type { FauxProviderHandle } from '@earendil-works/pi-ai/providers/faux'
 import { startPiOpenTelemetry } from './pi-opentelemetry.ts'
 import { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { AgentDoc, createRegistry, defineDoc, Harness } from '@earendil-works/pi-durable'
+import type { JsonObject } from '@earendil-works/pi-durable'
 import type { JsonValue } from '@earendil-works/chord/json'
 import type { Context } from '@earendil-works/chord/context'
 import { UiState } from '../shared/ui-state.ts'
@@ -21,7 +22,12 @@ import { readFamilies } from '../lib/families-settings.ts'
 import { callTrace } from './trace.ts'
 import { projectSkills } from './skills.ts'
 import { writeProject } from './project.ts'
-import { projectName, projectSettings, settleTrustLock } from '../lib/project-setup.ts'
+import {
+  projectName,
+  projectSettings,
+  projectTrusted,
+  settleTrustLock,
+} from '../lib/project-setup.ts'
 import { requestSwap } from './supervisor-protocol.ts'
 import type { HoldWebForSwap } from './supervisor-protocol.ts'
 import { defaultAgent } from '../lib/agents.ts'
@@ -211,8 +217,8 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
     runtime.registerNativeProvider(faux.provider)
     await runtime.refresh({ allowNetwork: false })
   }
-  const defaultAgentAfterRegistration = async () => {
-    const family = (await readFamilies(userHome, projectRoot)).families.default
+  const defaultAgentAfterRegistration = async (project: JsonObject) => {
+    const family = (await readFamilies(userHome, projectRoot, project)).families.default
     const agent = defaultAgent(await guardedRuntime.getAvailable(), settings, family)
     return faux
       ? { ...agent, model: { provider: faux.getModel().provider, modelId: faux.getModel().id } }
@@ -314,8 +320,10 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
     extensionSources,
     faux,
     async open(resume = true, swappedIn = false) {
+      await settleTrustLock(userHome)
+      const project = await projectSettings(projectRoot, userHome, undefined, projectTrusted)
       const core = delegatedCore()
-      if (core) await isolateWork(core, () => workMemoryMax(projectRoot, userHome))
+      if (core) await isolateWork(core, () => workMemoryMax(project, userHome))
       const coreStartForStaleOwnerCheck = identify(process.pid)
       if (!coreStartForStaleOwnerCheck)
         throw new Error(`Cannot identify Ultimate core pid ${process.pid}`)
@@ -334,11 +342,7 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
           throw new Error(
             `A reset or restore of ${home} was interrupted; rerun pnpm reset or pnpm restore`,
           )
-        await writeProject(
-          home,
-          projectRoot,
-          projectName(projectRoot, await projectSettings(projectRoot, userHome)),
-        )
+        await writeProject(home, projectRoot, projectName(projectRoot, project))
         await migrateChaptersBeforeOpen(home)
         if (swappedIn) await backUpBeforeSwap(home, database)
         raw = new DatabaseSync(database, { timeout: 5000 })
@@ -380,7 +384,7 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
           },
           context,
         )
-        const currentDefaultRootAgent = await defaultAgentAfterRegistration()
+        const currentDefaultRootAgent = await defaultAgentAfterRegistration(project)
         const root = await harness.root(context, { agent: { cwd: projectRoot } })
         const storedUi = await storage.findDocument(
           {
