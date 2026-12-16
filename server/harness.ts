@@ -21,7 +21,7 @@ import { readFamilies } from '../lib/families-settings.ts'
 import { callTrace } from './trace.ts'
 import { projectSkills } from './skills.ts'
 import { writeProject } from './project.ts'
-import { projectName, projectSettings } from '../lib/project-setup.ts'
+import { projectName, projectSettings, settleTrustLock } from '../lib/project-setup.ts'
 import { requestSwap } from './supervisor-protocol.ts'
 import type { HoldWebForSwap } from './supervisor-protocol.ts'
 import { defaultAgent } from '../lib/agents.ts'
@@ -169,6 +169,7 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
   const projectRoot = await realpath(options.projectRoot ?? ultimateRoot)
   const startedOnOwnUserHome = process.env.ULTIMATE_USER_HOME
   const userHome = options.userHome ?? startedOnOwnUserHome ?? homedir()
+  await settleTrustLock(userHome)
   const builds = createBuild(ultimateRoot)
   const home = options.home ?? process.env.ULTIMATE_HOME ?? projectHome(projectRoot, userHome)
   await mkdir(home, { recursive: true })

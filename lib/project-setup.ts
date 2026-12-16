@@ -1,10 +1,13 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { ProjectTrustStore } from '@earendil-works/pi-coding-agent'
 import type { JsonObject } from '@earendil-works/pi-durable'
-import { errnoCode, isMissing } from './errors.shared.ts'
+import { errnoCode, ignoring, isMissing } from './errors.shared.ts'
+import { pace } from './timers.shared.ts'
+
+const trustLockStaleMs = 10000
 
 export function projectDiagnostics(projectRoot: string, userHome = homedir()) {
   const { error } = readDecision(projectRoot, userHome)
@@ -51,8 +54,30 @@ export function readDecision(projectRoot: string, userHome = homedir()) {
     const entry = new ProjectTrustStore(join(userHome, '.ultimate')).getEntry(root)
     return { decision: entry?.path === root ? entry.decision : null }
   } catch (error) {
-    return { decision: null, error: String(error) }
+    return { decision: null, error: String(error), locked: errnoCode(error) === 'ELOCKED' }
   }
+}
+
+export async function settleTrustLock(userHome: string) {
+  const lock = join(userHome, '.ultimate/trust.json.lock')
+  const giveUp = performance.now() + trustLockStaleMs + 2000
+  while (performance.now() < giveUp) {
+    const held = await stat(lock).then(
+      (info) => Date.now() - info.mtimeMs < trustLockStaleMs,
+      ignoring(isMissing),
+    )
+    if (!held) return
+    await pace(250)
+  }
+}
+
+export function projectTrusted(projectRoot: string, userHome = homedir()) {
+  const { decision, error, locked } = readDecision(projectRoot, userHome)
+  if (locked)
+    throw new Error(
+      `The project's trust decision stays unreadable: ${join(userHome, '.ultimate/trust.json.lock')} is held (${error}), so its extensions cannot be chosen. Start again once the Ultimate or Pi holding it finishes; a lock left by a dead process goes stale after ${trustLockStaleMs / 1000} s.`,
+    )
+  return decision === true
 }
 
 export function projectDecision(projectRoot: string, userHome = homedir()) {

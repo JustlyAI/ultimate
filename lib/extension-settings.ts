@@ -10,13 +10,17 @@ export function extensionSettingsFiles(projectRoot: string, userHome = homedir()
 
 const validLayers = new Map<string, Map<string, boolean>>()
 
-export async function extensionSettings(projectRoot: string, userHome?: string) {
+export async function extensionSettings(
+  projectRoot: string,
+  userHome?: string,
+  trusted = useProjectSetup,
+) {
   const overrides = new Map<string, boolean>()
   const layers = new Map<string, 'user' | 'project'>()
   const contents: (string | null)[] = []
   const notices: string[] = []
   for (const [index, path] of extensionSettingsFiles(projectRoot, userHome).entries()) {
-    if (index === 1 && !useProjectSetup(projectRoot, userHome)) {
+    if (index === 1 && !trusted(projectRoot, userHome)) {
       contents.push(null)
       continue
     }

@@ -41,6 +41,7 @@ export async function discoverExtensions(
   userHome?: string,
   includeProject = false,
   settings?: Awaited<ReturnType<typeof extensionSettings>>,
+  trusted = useProjectSetup,
 ) {
   const winners = new Map<
     string,
@@ -57,8 +58,7 @@ export async function discoverExtensions(
   >()
   const builtinCore = new Set<string>()
   for (const root of discoveryRoots(ultimateRoot, projectRoot, userHome)) {
-    if (root.source === 'project' && !includeProject && !useProjectSetup(projectRoot, userHome))
-      continue
+    if (root.source === 'project' && !includeProject && !trusted(projectRoot, userHome)) continue
     const directory = join(root.path, 'extensions')
     const entries = await readdir(directory, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
@@ -98,7 +98,7 @@ export async function discoverExtensions(
       }
     }
   }
-  settings ??= await extensionSettings(projectRoot, userHome)
+  settings ??= await extensionSettings(projectRoot, userHome, trusted)
   const { overrides } = settings
   const entries = [...winners.values()]
     .map((entry) => ({

@@ -13,6 +13,7 @@ import {
   projectSetup,
   projectSettings,
   projectDiagnostics,
+  projectTrusted,
 } from '../lib/project-setup.ts'
 import { ProjectTrustStore } from '@earendil-works/pi-coding-agent'
 import { projects } from './project.ts'
@@ -592,8 +593,15 @@ export async function loadExtensions(
   let previousSettings: string | undefined
   let diagnostics: string[] = []
   const discoveryFailed = new Set<string>()
-  async function discover() {
-    const active = await discoverExtensions(host.ultimateRoot, host.projectRoot, host.userHome)
+  async function discover(startup = false) {
+    const active = await discoverExtensions(
+      host.ultimateRoot,
+      host.projectRoot,
+      host.userHome,
+      false,
+      undefined,
+      startup ? projectTrusted : undefined,
+    )
     const available = await discoverExtensions(
       host.ultimateRoot,
       host.projectRoot,
@@ -831,7 +839,7 @@ export async function loadExtensions(
       winners,
     )
   }
-  await reload()
+  await reload(undefined, undefined, await discover(true))
   let reloadAllAfterGraphReplacement = false
   const onChange = (file: string) => {
     if (
