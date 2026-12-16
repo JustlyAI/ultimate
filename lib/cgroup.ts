@@ -35,8 +35,8 @@ function readSelfCgroup() {
 }
 
 export async function workMemoryMax(project: JsonObject, userHome: string) {
-  for (const settings of [project, await readSettings(userSettingsPath(userHome))]) {
-    const memoryMax = (settings.work as { memoryMax?: unknown } | undefined)?.memoryMax
+  for (const settings of [async () => project, () => readSettings(userSettingsPath(userHome))]) {
+    const memoryMax = ((await settings()).work as { memoryMax?: unknown } | undefined)?.memoryMax
     if (typeof memoryMax === 'string' || typeof memoryMax === 'number') return String(memoryMax)
   }
   return String(Math.floor(totalmem() * 0.7))

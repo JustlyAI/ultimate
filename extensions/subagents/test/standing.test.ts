@@ -25,6 +25,29 @@ import type { SubagentsService } from '../api.ts'
 import { Metadata } from '../../../server/metadata.ts'
 import { Marks } from '../../conversations/api.ts'
 import { discoverAgents, parseDefinition, saveDefinition } from '../../../lib/agents.ts'
+import { ProjectTrustStore } from '@earendil-works/pi-coding-agent'
+
+it('creates no resident at open from fallback families while the trust store is locked', async () => {
+  const { service, host, path, reopen } = await fixture({ memo: true })
+  new ProjectTrustStore(join(path, '.ultimate')).set(path, true)
+  await mkdir(join(path, '.ultimate'), { recursive: true })
+  await writeFile(
+    join(path, '.ultimate/settings.json'),
+    JSON.stringify({ modelFamilies: { families: { default: { model: 'faux/faux-pinned' } } } }),
+  )
+  expect(await service.residents(ctx)).toEqual([{ name: 'x', description: 'Test' }])
+  const lock = join(path, '.ultimate/trust.json.lock')
+  await mkdir(lock)
+  await reopen()
+  expect(await host.harness.snapshot(Standing, ROOT_CONVERSATION_ID, ctx)).toEqual({})
+  await rm(lock, { recursive: true })
+  await reopen()
+  const standing = await host.harness.snapshot(Standing, ROOT_CONVERSATION_ID, ctx)
+  expect((await (await host.harness.conversation(standing!.x, ctx))!.agent(ctx)).model).toEqual({
+    provider: 'faux',
+    modelId: 'faux-pinned',
+  })
+})
 
 it('keeps an edit a turn applied while a standing call was waiting to commit', async () => {
   const { service, host, file, hold } = await fixture()
@@ -66,7 +89,7 @@ afterEach(async () => {
 })
 const definition = (body: string, extra = '') =>
   `---\nname: x\ndescription: Test\nresident: true\ntools: [read, t]\nisolate: worktree\n${extra}---\n${body}\n`
-async function fixture() {
+async function fixture({ memo = false } = {}) {
   const path = await temp('ultimate-standing-')
   directories.push(path)
   const prepared = await prepareHarness({
@@ -92,6 +115,7 @@ async function fixture() {
   let host!: OpenHost
   let service!: SubagentsService
   const lifecycle = openers()
+  const resources = new Map<string, unknown>()
   // Holds the next commit the extension makes until `release`, so a test edits a definition between a call's start
   // and its commit.
   let held: { reached: () => void; release: Promise<void> } | undefined
@@ -133,7 +157,8 @@ async function fixture() {
     },
     need: idleNeed,
     want: () => undefined,
-    resource: (_key, create) => create(),
+    resource: <T>(key: string, create: () => T) =>
+      memo ? ((resources.get(key) ?? resources.set(key, create()).get(key)) as T) : create(),
     extensions: () => [],
     notice: () => {},
     onOpen: lifecycle.onOpen,
