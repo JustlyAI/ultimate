@@ -321,9 +321,11 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
     faux,
     async open(resume = true, swappedIn = false) {
       await settleTrustLock(userHome)
-      const project = await projectSettings(projectRoot, userHome, undefined, projectTrusted)
+      const strictProjectSettings = () =>
+        projectSettings(projectRoot, userHome, undefined, projectTrusted)
       const core = delegatedCore()
-      if (core) await isolateWork(core, () => workMemoryMax(project, userHome))
+      if (core)
+        await isolateWork(core, async () => workMemoryMax(await strictProjectSettings(), userHome))
       const coreStartForStaleOwnerCheck = identify(process.pid)
       if (!coreStartForStaleOwnerCheck)
         throw new Error(`Cannot identify Ultimate core pid ${process.pid}`)
@@ -342,6 +344,7 @@ export async function prepareHarness(options: HostOptions, holdWebForSwap?: Hold
           throw new Error(
             `A reset or restore of ${home} was interrupted; rerun pnpm reset or pnpm restore`,
           )
+        const project = await strictProjectSettings()
         await writeProject(home, projectRoot, projectName(projectRoot, project))
         await migrateChaptersBeforeOpen(home)
         if (swappedIn) await backUpBeforeSwap(home, database)
