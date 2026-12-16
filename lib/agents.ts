@@ -2,7 +2,7 @@ import { readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { clampThinkingLevel } from '@earendil-works/pi-ai'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
-import type { Agent, AgentChange, JsonObject } from '@earendil-works/pi-durable'
+import type { Agent, AgentChange } from '@earendil-works/pi-durable'
 import { parseFrontmatter, resolveCliModel } from '@earendil-works/pi-coding-agent'
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { discoveryRoots } from './project-paths.ts'
@@ -13,7 +13,7 @@ import type { MarkTint } from './marks.shared.ts'
 import { DEFAULT_FAMILY, definitionRuns, isFamilyName, refName, refOf } from './families.shared.ts'
 import type { Families } from './families.shared.ts'
 import { familiesPath, readFamilies } from './families-settings.ts'
-import { projectDecision, projectSettings, readDecision, useProjectSetup } from './project-setup.ts'
+import { projectSettings, readDecision, useProjectSetup } from './project-setup.ts'
 import { discoverExtensions } from './discovery.ts'
 import { ignoring, isMissing } from './errors.shared.ts'
 import { fileMemo } from './memo.ts'
@@ -114,11 +114,11 @@ export function defaultAgent(
   return { ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) }
 }
 
-export const hostDefault = async (host: DefaultHost, project?: JsonObject) =>
+export const hostDefault = async (host: DefaultHost) =>
   defaultAgent(
     host.modelRuntime.getAvailableSnapshot(),
     host.settings,
-    (await readFamilies(host.userHome, host.projectRoot, project)).families[DEFAULT_FAMILY],
+    (await readFamilies(host.userHome, host.projectRoot)).families[DEFAULT_FAMILY],
   )
 
 export function onFamily(
@@ -438,7 +438,7 @@ export async function agentRoots(ultimateRoot: string, projectRoot: string, user
       ? [{ source: 'project' as const, path: projectAgents }]
       : []),
   ]
-  return Object.assign(roots, { errors, trusted: trust.decision === true })
+  return Object.assign(roots, { errors, decision: trust.decision })
 }
 
 export async function discoveryPaths(ultimateRoot: string, projectRoot: string, userHome: string) {
@@ -569,11 +569,11 @@ export async function discoverAgents(
       }
     }
   }
-  const decision = projectDecision(projectRoot, userHome)
+  const { decision } = roots
   const families = await readFamilies(
     userHome,
     projectRoot,
-    await projectSettings(projectRoot, userHome, undefined, () => roots.trusted),
+    await projectSettings(projectRoot, userHome, undefined, () => decision === true),
   )
   return {
     families: families.families,

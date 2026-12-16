@@ -27,21 +27,19 @@ import { Marks } from '../../conversations/api.ts'
 import { discoverAgents, parseDefinition, saveDefinition } from '../../../lib/agents.ts'
 import { ProjectTrustStore } from '@earendil-works/pi-coding-agent'
 
-it('creates no resident at open from fallback families while the trust store is locked', async () => {
-  const { service, host, path, reopen } = await fixture({ memo: true })
-  new ProjectTrustStore(join(path, '.ultimate')).set(path, true)
+it('creates a resident at open on the families its discovery read, not on fallback ones while the trust store is locked', async () => {
+  const { service, host, path, prepared, reopen } = await fixture({ memo: true, ownUserHome: true })
+  new ProjectTrustStore(join(prepared.userHome, '.ultimate')).set(path, true)
   await mkdir(join(path, '.ultimate'), { recursive: true })
   await writeFile(
     join(path, '.ultimate/settings.json'),
     JSON.stringify({ modelFamilies: { families: { default: { model: 'faux/faux-pinned' } } } }),
   )
   expect(await service.residents(ctx)).toEqual([{ name: 'x', description: 'Test' }])
-  const lock = join(path, '.ultimate/trust.json.lock')
+  const lock = join(prepared.userHome, '.ultimate/trust.json.lock')
   await mkdir(lock)
   await reopen()
-  expect(await host.harness.snapshot(Standing, ROOT_CONVERSATION_ID, ctx)).toEqual({})
   await rm(lock, { recursive: true })
-  await reopen()
   const standing = await host.harness.snapshot(Standing, ROOT_CONVERSATION_ID, ctx)
   expect((await (await host.harness.conversation(standing!.x, ctx))!.agent(ctx)).model).toEqual({
     provider: 'faux',
@@ -89,12 +87,12 @@ afterEach(async () => {
 })
 const definition = (body: string, extra = '') =>
   `---\nname: x\ndescription: Test\nresident: true\ntools: [read, t]\nisolate: worktree\n${extra}---\n${body}\n`
-async function fixture({ memo = false } = {}) {
+async function fixture({ memo = false, ownUserHome = false } = {}) {
   const path = await temp('ultimate-standing-')
   directories.push(path)
   const prepared = await prepareHarness({
     ultimateRoot: path,
-    userHome: path,
+    userHome: ownUserHome ? join(path, 'user') : path,
     home: join(path, 'state'),
     faux: fauxProvider({
       models: [

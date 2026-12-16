@@ -49,7 +49,7 @@ import {
   deleteDefinition,
   agentDefinitions,
   hasLogin,
-  hostDefault,
+  defaultAgent,
   previewModel,
   saveDefinition,
   saveOverlay,
@@ -57,7 +57,6 @@ import {
 } from '../../lib/agents.ts'
 import type { AgentDefinition, AgentDiscovery, DefinitionFields } from '../../lib/agents.ts'
 import { createChild, reconfigure, started } from './children.ts'
-import { projectSettings, projectTrusted, useProjectSetup } from '../../lib/project-setup.ts'
 import { implementAction } from '../../lib/actions.ts'
 import { exec } from '../../lib/exec.ts'
 import { meansNone } from '../../lib/errors.shared.ts'
@@ -78,7 +77,7 @@ import {
   SubagentsApi,
 } from './api.ts'
 import type { ChildFailuresService, SubagentsService } from './api.ts'
-import { definitionRuns, refName, refOf } from '../../lib/families.shared.ts'
+import { DEFAULT_FAMILY, definitionRuns, refName, refOf } from '../../lib/families.shared.ts'
 import { readFamilies } from '../../lib/families-settings.ts'
 import {
   DefinitionAction,
@@ -609,7 +608,7 @@ export default function subagents(
       return definition?.runs ? definition.runs.model : definition?.model
     },
   })
-  const service = {
+  const service: SubagentsService = {
     async createChild(tx, options) {
       const child = await createChild(host, tx, options)
       await started(host, tx, child, options.definition?.name ?? options.label, 'child')
@@ -621,10 +620,9 @@ export default function subagents(
     async residents(_ctx) {
       return (await residentDefinitions()).map(({ name, description }) => ({ name, description }))
     },
-    async standing(name: string, ctx: Context, trusted = useProjectSetup) {
+    async standing(name, ctx) {
       const root = (await host.harness().conversation(ROOT_CONVERSATION_ID, ctx))!
       const main = await root.agent(ctx)
-      const project = await projectSettings(host.projectRoot, host.userHome, undefined, trusted)
       const result = await host
         .harness()
         .commit(async (tx): Promise<{ id: ConversationId } | { missing: string[] }> => {
@@ -646,7 +644,14 @@ export default function subagents(
             id = created.id
             index[name] = id
           }
-          const base = { ...main, ...(await hostDefault(host, project)) }
+          const base = {
+            ...main,
+            ...defaultAgent(
+              host.modelRuntime.getAvailableSnapshot(),
+              host.settings,
+              discovered.families[DEFAULT_FAMILY],
+            ),
+          }
           await reconfigure(tx, id, definition, base, host.modelRuntime)
           await configure(tx, id, { cwd: host.projectRoot })
           Object.assign(await tx.doc(host.metadata, id), { label: 'agent', title: `@${name}` })
@@ -666,7 +671,7 @@ export default function subagents(
       }
       return result.id
     },
-  } satisfies SubagentsService
+  }
   host.implement(SubagentsApi, service)
   const refreshStanding = async (
     tx: Tx,
@@ -763,7 +768,7 @@ export default function subagents(
       const eagerResident = name !== 'ultimate'
       if (eagerResident)
         await service
-          .standing(name, BACKGROUND_CONTEXT, projectTrusted)
+          .standing(name, BACKGROUND_CONTEXT)
           .catch((error: unknown) => host.notice(`Standing agent @${name}: ${String(error)}`))
     }
   })
