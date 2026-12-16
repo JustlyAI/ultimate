@@ -438,7 +438,7 @@ export async function agentRoots(ultimateRoot: string, projectRoot: string, user
       ? [{ source: 'project' as const, path: projectAgents }]
       : []),
   ]
-  return Object.assign(roots, { errors, decision: trust.decision })
+  return Object.assign(roots, { errors, trust })
 }
 
 export async function discoveryPaths(ultimateRoot: string, projectRoot: string, userHome: string) {
@@ -569,12 +569,22 @@ export async function discoverAgents(
       }
     }
   }
-  const { decision } = roots
+  const { decision } = roots.trust
   const families = await readFamilies(
     userHome,
     projectRoot,
     await projectSettings(projectRoot, userHome, undefined, () => decision === true),
   )
+  const after = readDecision(projectRoot, userHome)
+  if (roots.trust.error === undefined && (after.error !== undefined || after.decision !== decision))
+    errors.push({
+      name: join(projectRoot, '.ultimate/agents'),
+      path: join(projectRoot, '.ultimate/agents'),
+      source: 'project',
+      error:
+        after.error ??
+        "The project's trust decision changed while its agents were read; they are read again at next use",
+    })
   return {
     families: families.families,
     definitions: [...definitions.values()].map((definition) => ({
