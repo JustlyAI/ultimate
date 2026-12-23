@@ -1,5 +1,5 @@
 {
-  "extensions": { "enable": ["showme"], "disable": ["cloud"] },
+  "extensions": { "enable": ["showme"] },
   "modelFamilies": {
     "assign": {
       "preview": "fast"
@@ -11,7 +11,7 @@
     }
   },
   "tester": {
-    "select": "node scripts/test.ts affected --list --json"
+    "select": "pnpm --silent test:affected --list --json"
   },
   "lander": {
     "checks": [
