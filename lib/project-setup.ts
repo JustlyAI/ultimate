@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { ProjectTrustStore } from '@earendil-works/pi-coding-agent'
 import type { JsonObject } from '@earendil-works/pi-durable'
 import { errnoCode, ignoring, isMissing } from './errors.shared.ts'
 import { pace } from './timers.shared.ts'
@@ -78,7 +79,7 @@ export function readDecision(projectRoot: string, userHome = homedir()) {
     const decision = existsSync(file) ? trustFile(file)[root] : null
     return { decision: typeof decision === 'boolean' ? decision : null }
   } catch (error) {
-    return { decision: null, error: String(error), locked: errnoCode(error) === 'ELOCKED' }
+    return { decision: null, error: String(error) }
   }
 }
 
@@ -96,12 +97,18 @@ export async function settleTrustLock(userHome: string) {
 }
 
 export function projectTrusted(projectRoot: string, userHome = homedir()) {
-  const { decision, error, locked } = readDecision(projectRoot, userHome)
-  if (locked)
+  const lock = join(userHome, '.ultimate/trust.json.lock')
+  try {
+    const root = decisionRoot(projectRoot)
+    const entry = new ProjectTrustStore(join(userHome, '.ultimate')).getEntry(root)
+    return entry?.path === root && entry.decision === true
+  } catch (error) {
+    if (errnoCode(error) !== 'ELOCKED') return false
     throw new Error(
-      `The project's trust decision stays unreadable: ${join(userHome, '.ultimate/trust.json.lock')} is held (${error}), so its extensions cannot be chosen. Start again once the Ultimate or Pi holding it finishes; a lock left by a dead process goes stale after ${trustLockStaleMs / 1000} s.`,
+      `The project's trust decision stays unreadable: ${lock} is held (${String(error)}), so its extensions cannot be chosen. Start again once the Ultimate or Pi holding it finishes; a lock left by a dead process goes stale after ${trustLockStaleMs / 1000} s.`,
+      { cause: error },
     )
-  return decision === true
+  }
 }
 
 export function projectDecision(projectRoot: string, userHome = homedir()) {
