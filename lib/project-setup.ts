@@ -101,7 +101,7 @@ export function projectTrusted(projectRoot: string, userHome = homedir()) {
   try {
     const root = decisionRoot(projectRoot)
     const entry = new ProjectTrustStore(join(userHome, '.ultimate')).getEntry(root)
-    return entry?.path === root && entry.decision === true
+    return entry?.path === root && entry.decision
   } catch (error) {
     if (errnoCode(error) !== 'ELOCKED') return false
     throw new Error(
