@@ -270,11 +270,11 @@ async function forkBranch(host: ExtensionHost, tx: Tx, input: BranchInput) {
   const { from, at } = input
   const fork = await forkAt(tx, from, at)
   await tx.appendEntry(ResetEntry, fork.id, { head: 'self' })
-  const inheritedModelAtForkPoint = (await tx.doc(AgentDoc, fork.id)).model
+  const sourceModelNow = (await tx.doc(AgentDoc, from)).model
   const model =
     input.model ??
-    (hasLogin(host.modelRuntime.getAvailableSnapshot(), inheritedModelAtForkPoint)
-      ? undefined
+    (hasLogin(host.modelRuntime.getAvailableSnapshot(), sourceModelNow)
+      ? sourceModelNow
       : (await hostDefault(host)).model)
   await configure(tx, fork.id, {
     cwd: host.projectRoot,

@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Message } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
+import type { FauxProviderHandle, FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { defineTask } from '@earendil-works/pi-durable'
 import type { ConversationId } from '@earendil-works/pi-durable'
 import { afterEach, beforeAll, expect } from 'vitest'
@@ -47,9 +47,9 @@ export function section(server: Server, id: ConversationId) {
  * A faux server whose provider answers lineage summaries with LINEAGE SUMMARY and everything else with the last user
  * text echoed; `requests` keeps every conversation request's messages, `condensedMaxTokens` each summary's output cap.
  */
-export async function fixture(reopen?: string) {
+export async function fixture(reopen?: string, faux?: FauxProviderHandle) {
   const home = reopen ?? (await temp('ultimate-lineage-'))
-  const server = await fauxServer({ ultimateRoot, home, userHome: home })
+  const server = await fauxServer({ ultimateRoot, home, userHome: home, ...(faux ? { faux } : {}) })
   servers.push(server)
   const requests: Message[][] = []
   const condensed: string[] = []

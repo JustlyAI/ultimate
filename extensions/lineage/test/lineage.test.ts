@@ -6,7 +6,8 @@ import { Branch, Branched } from '../api.ts'
 import { Goals, start } from '../../goal/server.ts'
 import { Summaries } from '../../conversations/summary.ts'
 import { Standing } from '../../subagents/api.ts'
-import { defineExtension } from '@earendil-works/pi-durable'
+import { configure, defineExtension } from '@earendil-works/pi-durable'
+import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { context } from '../../../server/harness.ts'
 import { Metadata } from '../../../server/metadata.ts'
 import { emit, EventLog } from '../../../server/events.ts'
@@ -243,6 +244,21 @@ it('defaults a branch to its source’s configuration', async () => {
   const followed = await branchFrom(server, { from: other.id, prompt: 'Follow B', isolated: false })
   expect(await agentOf(followed)).toMatchObject({ model, thinkingLevel: 'high' })
   await settled(server, followed)
+})
+
+it('opens a branch on the model its source uses now, not the one it had at the fork point', async () => {
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
+  const { server } = await fixture(undefined, faux)
+  const source = await second(server)
+  await ask(server, source.id, 'Work on the first model')
+  const at = await server.harness.commit(
+    async (tx) => (await tx.scanEntries({ conversationId: source.id }, 1)).items[0].id,
+    context,
+  )
+  const now = { provider: 'faux', modelId: 'faux-2' }
+  await server.harness.commit((tx) => configure(tx, source.id, { model: now }), context)
+  const branch = await branchFrom(server, { from: source.id, at, prompt: 'Go on', isolated: false })
+  expect((await (await settled(server, branch)).agent(context)).model).toEqual(now)
 })
 
 it('compacts @ultimate and a branch each with its own focus', async () => {
