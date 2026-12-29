@@ -12,7 +12,7 @@ import inboxExtension, {
   noteFor,
   update,
 } from '../server.ts'
-import { createTestExtensionHost } from '../../../test/helpers.ts'
+import { createTestExtensionHost, idleNeed } from '../../../test/helpers.ts'
 import { RunFailed } from '../api.ts'
 
 const ULTIMATE = 5 as ConversationId
@@ -159,6 +159,7 @@ it("keeps the todo tool to @ultimate and the note to @ultimate's inputs", async 
       doc: () => undefined,
       implement: () => {},
       onOpen: () => {},
+      need: idleNeed,
       react: () => {},
     }),
   )
@@ -197,6 +198,7 @@ it('keeps each reported failed run as a failure item', async () => {
   inboxExtension(
     createTestExtensionHost({
       onOpen: () => {},
+      need: idleNeed,
       react: (_name: string, events: readonly unknown[], handler: never) => {
         if (events.includes(RunFailed)) reactors.push({ handler })
       },

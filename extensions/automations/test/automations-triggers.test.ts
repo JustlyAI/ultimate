@@ -21,6 +21,7 @@ import { createChild } from '../../subagents/children.ts'
 import { Workspaces } from '../../workspaces/workspaces.ts'
 import { answers, submitAfter, SubmitAfter } from '../../conversations/submit.ts'
 import automations, { actions, Automations } from '../server.ts'
+import inboxExtension from '../../inbox/server.ts'
 import type { Automation } from '../types.shared.ts'
 import { Prompts } from '../prompts.ts'
 import type { AutomationsService } from '../api.ts'
@@ -660,4 +661,38 @@ it('re-arms a context condition below its line and evaluates a changed one at on
   expect(await save(10)).toBe(2)
   expect(await save(22)).toBe(3)
   expect(await save(22)).toBe(3)
+})
+
+it('fires on an Inbox notice by its level, and an open notice repeated does not fire again', async () => {
+  const f = await fixture()
+  const owner = eventHost(() => f.harness, 'inbox')
+  const lifecycle = openers()
+  inboxExtension(
+    createTestExtensionHost({
+      ...owner,
+      onOpen: lifecycle.onOpen,
+      need: (api) => f.host.need(api),
+    }),
+  )
+  await lifecycle.open()
+  await owner.start()
+  closes.unshift(async () => {
+    await owner.stop()
+    await lifecycle.close()
+  })
+  const warned = (await f.action('create', {
+    name: 'Warned',
+    event: { name: 'ultimate.notice', where: { level: 'warning' } },
+  })) as Automation
+  const notice = async (level: string, message: string) => {
+    await f.emit('ultimate.notice', { extension: 'automations', message, level })
+    await until(owner.settled)
+    await f.settle()
+  }
+  await notice('error', 'Build failed')
+  await notice('warning', 'Removed automation A3')
+  await notice('warning', 'Removed automation A3')
+  expect((await f.record(warned.id)).fires).toBe(1)
+  const fired = await f.host.eventLog.recent({ events: [defineEvent('automations.fired')] })
+  expect((fired[0].data as { text: string }).text).toContain('Removed automation A3')
 })

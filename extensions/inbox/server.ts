@@ -14,6 +14,7 @@ import type { ConversationId, JsonObject, SubmissionId, Tx } from '@earendil-wor
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { implementAction } from '../../lib/actions.ts'
 import { NoticeEvent } from '../../shared/events.ts'
+import { AutomationsApi } from '../automations/api.ts'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { Standing } from '../subagents/api.ts'
 import { RunFailed } from './api.ts'
@@ -125,6 +126,7 @@ export async function notice(tx: Tx, text: string) {
     (item) => item.kind === 'notice' && item.done === undefined && item.text === shown,
   )
   if (!sameNoticeStillOpen) await append(tx, { kind: 'notice', text: shown, owner: 'user' })
+  return !sameNoticeStillOpen
 }
 
 export async function mark(tx: Tx, id: unknown) {
@@ -239,9 +241,24 @@ const callerIsUltimate = async (tx: Tx, id: ConversationId) =>
   ((await tx.doc(Thread, id)).root ?? id)
 
 export default function inboxExtension(host: ExtensionHost) {
-  host.react('notices', [NoticeEvent], (tx, { data }) => notice(tx, data.message), {
-    from: 'now',
+  const automations = host.need(AutomationsApi)
+  host.onOpen(async (opened) => {
+    opened.defer(
+      automations.trigger({
+        event: NoticeEvent,
+        description: 'A notice reached the Inbox; the same text again wakes only once dismissed',
+        fields: { level: 'info | warning | error', extension: 'Extension name, or core' },
+      }),
+    )
   })
+  host.react(
+    'notices',
+    [NoticeEvent],
+    async (tx, event) => {
+      if (await notice(tx, event.data.message)) await automations.matched(tx, event)
+    },
+    { from: 'now' },
+  )
   host.react(
     'failures',
     [RunFailed],
