@@ -1,6 +1,7 @@
 import { AnswerSpeaker, AnswerText, attention, defineWebExtension, provide } from '@/sdk/solid'
 import { CompactAnswer, MessageAnswerLabel, HiddenEntry } from './compact-answer.solid.tsx'
 import { scriptMessaged } from './data.web.ts'
+import { NoAnswer } from './no-answer.solid.tsx'
 import { MessageInput } from './message-input.solid.tsx'
 import { ReportText } from './report.solid.tsx'
 import { Speaker } from './speaker.solid.tsx'
@@ -27,7 +28,7 @@ export default defineWebExtension({
     'board.answered': hidden,
     'board.wake': hidden,
     'board.open': hidden,
-    'pi.assistant': CompactAnswer,
+    'pi.assistant': (props) => <NoAnswer core={<CompactAnswer {...props} />} entry={props.entry} />,
   },
   tools: { message: MessageCall, ask: MessageCall, branch: BranchCall },
   compact: {
