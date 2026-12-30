@@ -296,7 +296,7 @@ async function worktreeArea(host: AreaHost, inputs: AreaInputs): Promise<SetupIs
   if (!host.extensions().some((extension) => extension.name === 'workspaces' && extension.enabled))
     return undefined
   const settings = await inputs.settings
-  if (!settings) return undefined
+  if (!settings || (await inputs.declined)) return undefined
   const commands = (settings.isolates as { worktree?: { setup?: unknown } })?.worktree?.setup
   if (Array.isArray(commands) && commands.length)
     return { area: 'Worktree setup', status: 'ok', summary: `${commands.length} commands` }
@@ -314,7 +314,7 @@ async function worktreeArea(host: AreaHost, inputs: AreaInputs): Promise<SetupIs
 
 type AreaHost = Omit<CheckHost, 'projectSettings' | 'projectSetup'>
 
-type AreaInputs = { settings: Promise<JsonObject | undefined> }
+type AreaInputs = { settings: Promise<JsonObject | undefined>; declined: Promise<boolean> }
 
 type SetupAreaResult = SetupIssue | SetupIssue[] | undefined
 type SetupAreaCheck = (
@@ -337,11 +337,11 @@ function checkAreaWithDeferredThrowHandling(
 }
 
 export async function check(host: CheckHost): Promise<SetupIssue[]> {
-  const settings = host
-    .projectSetup()
-    .then(({ config, decision }) =>
-      config && decision === null ? undefined : host.projectSettings(),
-    )
+  const project = host.projectSetup()
+  const settings = project.then(({ config, decision }) =>
+    config && decision === null ? undefined : host.projectSettings(),
+  )
+  const declined = project.then(({ config, decision }) => config && decision === false)
   const areas = await Promise.all(
     (
       [
@@ -357,7 +357,7 @@ export async function check(host: CheckHost): Promise<SetupIssue[]> {
         landerArea,
         worktreeArea,
       ] as SetupAreaCheck[]
-    ).map((area) => checkAreaWithDeferredThrowHandling(area, host, { settings })),
+    ).map((area) => checkAreaWithDeferredThrowHandling(area, host, { settings, declined })),
   )
   const warningsBeforeInformationBeforeOk = { warn: 0, info: 1, ok: 2 }
   return areas

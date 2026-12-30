@@ -340,6 +340,8 @@ it('warns about a missing worktree setup until one is configured', async () => {
     ).find((issue) => issue.area === 'Worktree setup')
   // Undecided, the project's settings read as empty: nothing to judge yet.
   expect(await row({}, null)).toBeUndefined()
+  // Declined, the project's settings also read as empty, so a setup there would never be read.
+  expect(await row({}, false)).toBeUndefined()
   expect(await row({})).toMatchObject({
     status: 'warn',
     summary: 'none, though the project has composer.json',
