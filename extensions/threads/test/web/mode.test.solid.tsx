@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
   writes: [] as UiUpdateRequest['ops'],
   paths: [] as string[],
   write: vi.fn<UiWrite>(),
+  concludeFails: false,
   startAction:
     vi.fn<(body: { args: { source: number; text: string; images?: unknown[] } }) => Response>(),
 }))
@@ -31,6 +32,12 @@ vi.mock('../../../../web/src/sdk/client.ts', async () => {
     const path =
       typeof input === 'string' ? input : input instanceof Request ? input.url : input.href
     harness.paths.push(path)
+    if (path === '/api/extensions/conversations/actions/conclude')
+      return harness.concludeFails
+        ? Response.json({ error: 'refused' }, { status: 500 })
+        : Response.json({
+            result: { concluded: [6], skipped: [], stopped: [], previews: [] },
+          })
     if (path === '/api/extensions/threads/actions/start') {
       const body = JSON.parse(init!.body as string) as {
         args: { source: number; text: string; images?: unknown[] }
@@ -461,4 +468,80 @@ it('hides the panel on X without concluding or stopping the thread, busy or idle
     ])
     expect(harness.paths.filter((path) => /conclude|abort/.test(path))).toEqual([])
   }
+})
+
+it('closes the thread from its header, asking first only while it answers', async () => {
+  const ThreadPanel = threadsWeb.panels![0].component
+  function PanelProbe() {
+    const panels = usePanels()
+    return (
+      <Show when={panels.open()}>
+        <ThreadPanel />
+      </Show>
+    )
+  }
+  const view = renderSolid(() => (
+    <ExtensionName value="threads">
+      <PanelProbe />
+    </ExtensionName>
+  ))
+  const close = () =>
+    view.querySelector<HTMLButtonElement>(`[aria-label="Close thread #${thread}"]`)
+  const dialog = () => document.querySelector('[role="dialog"]')
+  const settled = async () => {
+    await uiState.flush()
+    await settle()
+    flush()
+    await uiState.flush()
+    flush()
+  }
+  const concluded = () =>
+    harness.paths.filter((path) => path === '/api/extensions/conversations/actions/conclude')
+  const showThread = async (busy: boolean) => {
+    stream().send('conversations', [
+      { id: ultimate, busy: false, title: '@ultimate', label: 'agent' },
+      { id: thread, busy, title: 'Side thread', label: 'thread' },
+    ])
+    uiState.receive({
+      [UI_REVISION]: ++rev,
+      [shellKeys.panelOpen]: true,
+      'ext.threads.open': { [ultimate]: thread },
+    })
+    await settled()
+    harness.writes.length = 0
+    harness.paths.length = 0
+  }
+  const panelClosed = [
+    expect.objectContaining({ key: shellKeys.panelOpen, value: false, who: 'person' }),
+  ]
+
+  await showThread(false)
+  harness.concludeFails = true
+  close()!.click()
+  await settled()
+  harness.concludeFails = false
+  expect(concluded()).toHaveLength(1)
+  expect(close()).not.toBeNull()
+  expect(harness.writes).toEqual([])
+
+  await showThread(false)
+  close()!.click()
+  await settled()
+  expect(dialog()).toBeNull()
+  expect(concluded()).toHaveLength(1)
+  expect(close()).toBeNull()
+  expect(harness.writes).toEqual(panelClosed)
+
+  await showThread(true)
+  close()!.click()
+  await settled()
+  expect(concluded()).toEqual([])
+  expect(dialog()?.textContent).toContain('still answering')
+  ;[...dialog()!.querySelectorAll('button')]
+    .find((b) => b.textContent?.startsWith('Conclude'))!
+    .click()
+  await settled()
+  expect(concluded()).toHaveLength(1)
+  expect(close()).toBeNull()
+  expect(harness.writes).toEqual(panelClosed)
 })

@@ -31,7 +31,9 @@ threads are doing; the full story is in the thread.
 
 **UI.** The source's transcript shows "N replies · title" under the entry a thread forked from ("replying…" while it
 works, "· closed" once closed); it opens the thread in the right panel (`threads` panel, a sheet on a phone), with its
-own transcript and composer and a header naming the thread, its source and an X that hides it. An entry's **Thread** action
+own transcript and composer and a header naming the thread and its source, with a Close button that concludes the
+thread (asking first only while it answers or a checkout holds unlanded work, through the sidebar's `useConclude`) and
+an X that hides it. An entry's **Thread** action
 opens the panel on a draft forked there: the message it replies to on top (`ThreadAnchor`, rendered like the source's
 transcript, fetched from history when not loaded; a tool result shows the message that called it), a "0 replies"
 divider, and the composer (`ComposerRedirect` with its own draft key); sending starts the thread. On an entry that

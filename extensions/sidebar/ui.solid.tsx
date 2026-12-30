@@ -6,6 +6,12 @@ import type { GithubRepo } from '../workspaces/refs.ts'
 import { githubMarkPath, isHiddenRepo, swatchClass, swatchStyle } from './colour.web.ts'
 
 export { stemOf } from './colour.web.ts'
+/**
+ * `useConclude(conclude)` → `{ request, Dialog }`: `request(id, { running? })` concludes at once, or first asks in
+ * `<Dialog />` when the conversation is still answering (`running`) or its checkouts hold unlanded work.
+ * `conclude(id, who)` does the concluding, writing as `who`.
+ */
+export { useConclude } from './conclude.solid.tsx'
 /** Whether a preview started by this conversation is running, provided by `instance`. */
 export { PreviewUp } from './points.web.ts'
 /** Rows nested under @ultimate's row, in discovery order; the input names @ultimate's conversation when it exists. */

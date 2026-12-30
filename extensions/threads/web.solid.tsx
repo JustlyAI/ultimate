@@ -1,5 +1,5 @@
 import type { ConversationId, EntryId, EntryRecord } from '@earendil-works/pi-durable'
-import { MessagesSquare, X } from '@lucide/solid'
+import { CircleCheck, MessagesSquare, X } from '@lucide/solid'
 import { createMemo, createSignal, Show, useContext } from 'solid-js'
 import { Button } from '@/components/ui/button.solid.tsx'
 import {
@@ -23,6 +23,7 @@ import {
   TranscriptMarks,
   useConversationId,
   useConversationSummary,
+  useConversations,
   useExtensionUiState,
   useDoc,
   useEvent,
@@ -36,14 +37,14 @@ import { StartEntry } from './entries.shared.ts'
 import { Kbd } from '@/components/ui/kbd.solid.tsx'
 import { Toggle } from '@/components/ui/toggle.solid.tsx'
 import { featureAccent } from '../../lib/conversation-ref.web.ts'
-import { FeatureTag, useConcluded } from '../conversations/ui.solid.tsx'
+import { ConcludeAction, FeatureTag, useConcluded } from '../conversations/ui.solid.tsx'
 import { ThreadDoc } from '../conversations/refs.ts'
 import type { Item } from '../inbox/refs.ts'
 import { TodoActions } from '../inbox/ui.solid.tsx'
 import { StandingAction } from '../subagents/refs.ts'
 import { handoffOf } from '../lineage/ui.solid.tsx'
 import { ThreadStartCard } from '../messages/ui.solid.tsx'
-import { UnderRow, Unlisted } from '../sidebar/ui.solid.tsx'
+import { UnderRow, Unlisted, useConclude } from '../sidebar/ui.solid.tsx'
 import { StartAction } from './refs.ts'
 import { NoteRow } from './note.solid.tsx'
 import { RepliesMark, SidebarThreads, ThreadedMessage } from './rows.solid.tsx'
@@ -256,6 +257,30 @@ function ThreadTitle(props: { id: ConversationId }) {
   return <>{summary()?.title ?? 'Thread'}</>
 }
 
+function CloseThread(props: { thread: ConversationId }) {
+  const conversations = useConversations()
+  const conclude = useConclude(async (id, who) => {
+    await writingAs(who, () => api.action(ConcludeAction, { ids: [id] }))
+    writingAs(who, closePanel)
+  })
+  const running = () => conversations().find((item) => item.id === props.thread)?.busy ?? false
+  return (
+    <>
+      <Button
+        aria-label={`Close thread #${props.thread}`}
+        class="ml-auto size-7 shrink-0 text-muted-foreground"
+        onClick={() => conclude.request(props.thread, { running: running() })}
+        size="icon"
+        title="Close this thread: stop its work; its branches report to the source"
+        variant="ghost"
+      >
+        <CircleCheck class="size-3.5" />
+      </Button>
+      <conclude.Dialog />
+    </>
+  )
+}
+
 function PanelHeader(props: {
   source: ConversationId
   thread?: ConversationId
@@ -301,9 +326,15 @@ function PanelHeader(props: {
       >
         of #{props.source}
       </Button>
+      <Show when={props.thread !== undefined && !closed() ? props.thread : undefined}>
+        {(id) => <CloseThread thread={id()} />}
+      </Show>
       <Button
         aria-label={props.thread ? `Hide thread #${props.thread}` : 'Discard new thread'}
-        class="ml-auto size-7 shrink-0 text-muted-foreground"
+        class={cn(
+          'size-7 shrink-0 text-muted-foreground',
+          (!props.thread || closed()) && 'ml-auto',
+        )}
         onClick={() => props.onClose()}
         size="icon"
         title={
